@@ -19,6 +19,7 @@ import { ConductPlayer } from './player';
 import { barOf, beatInBar, type Score } from './score';
 import { SONGS } from './songs';
 import { ScoreView } from './score_view';
+import { Orchestra3D, webglOk } from './orchestra3d';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -45,6 +46,14 @@ const recenterBtn = $<HTMLButtonElement>('recenter');
 const messageEl = $('message');
 const judgeEl = $('judge');
 const canvas = $<HTMLCanvasElement>('hall');
+/** 3D 오케스트라 (WebGL이 안 되면 null → 예전 2D 무대) */
+let orch: Orchestra3D | null = null;
+try {
+  if (webglOk()) orch = new Orchestra3D($<HTMLCanvasElement>('hall3d'));
+} catch (err) {
+  console.warn('3D 오케스트라를 못 띄워서 2D로', err);
+}
+if (!orch) $('hall3d').hidden = true;
 const ctx2d = canvas.getContext('2d')!;
 const scoreCanvas = $<HTMLCanvasElement>('score');
 const scoreCtx = scoreCanvas.getContext('2d')!;
@@ -504,7 +513,24 @@ function draw(): void {
   const beat = ck.beatAt(nowA);
   const guide = mode === 'practice' && guideInput.checked;
   ctx2d.clearRect(0, 0, w, h);
+  const bias = aim.h > AIM_DEG ? 1 : aim.h < -AIM_DEG ? -1 : 0;
+  if (orch) {
+    // 3D 오케스트라: 내 템포 · 셈여림 · 겨눈 쪽에 맞춰 단원이 연주
+    orch.update({ nowA, beat, spb: ck.spb, playing: ck.state === 'playing', level, bias, lastPlayed: player.lastPlayed });
+    if (guide) {
+      // 지휘 도형 공이 잘 보이게 무대를 살짝 어둡게
+      ctx2d.fillStyle = 'rgba(5, 6, 10, 0.45)';
+      ctx2d.fillRect(0, 0, w, h);
+    }
+  } else drawFlatStage(w, h, nowA, guide, bias);
 
+  if (guide) drawGuide(w, h, beat);
+  drawBaton(w, h, nowPerf, beat);
+  requestAnimationFrame(draw);
+}
+
+/** WebGL이 없을 때: 예전 2D 무대 (반원 바닥 + 파트 원) */
+function drawFlatStage(w: number, h: number, nowA: number, guide: boolean, bias: number): void {
   // 무대 바닥 (반원)
   const cx = w / 2;
   const base = h * 0.98;
@@ -519,7 +545,6 @@ function draw(): void {
 
   // 파트: 소리가 날 때 밝아지고, 강조된 묶음은 크게. 연습 공이 보일 때는 흐리게
   ctx2d.globalAlpha = guide ? 0.45 : 1;
-  const bias = aim.h > AIM_DEG ? 1 : aim.h < -AIM_DEG ? -1 : 0;
   for (const s of sections) {
     const last = player.lastPlayed.get(s.part) ?? -Infinity;
     const active = Math.max(0, 1 - Math.max(0, nowA - last) / 0.5);
@@ -537,9 +562,12 @@ function draw(): void {
     ctx2d.fillText(s.label, x, y + 5);
   }
   ctx2d.globalAlpha = 1;
+}
 
-  if (guide) drawGuide(w, h, beat);
-
+/** 내 지휘봉 · 준비 박 · 판정 · 숫자 · 악보 (2D, 3D 무대 위에 겹침) */
+function drawBaton(w: number, h: number, nowPerf: number, beat: number): void {
+  const cx = w / 2;
+  const ck = clock();
   // 내 지휘봉 (겨눈 방향) + 꼬리
   const bx = cx - (aim.h / 90) * w * 0.9;
   const by = h * 0.5 - (aim.e / 60) * h * 0.8;
@@ -598,7 +626,6 @@ function draw(): void {
     $('practice').hidden = mode !== 'practice' || fixed.state === 'playing';
     renderMessage();
   }
-  requestAnimationFrame(draw);
 }
 
 // ---------------------------------------------------------------------------
@@ -619,6 +646,7 @@ async function selectSong(id: string): Promise<void> {
   player.setScore(score);
   scoreView = new ScoreView(score);
   sections = seatsFor(score);
+  orch?.setParts(score.parts);
   bpmInput.value = String(score.practiceBpm);
   $('p-bpm-v').textContent = bpmInput.value;
   $('title').textContent = score.title;

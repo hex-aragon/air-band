@@ -17,7 +17,7 @@ import { CMD, HAND_NAME, MAX_STICKS, webBluetoothSupport, type AirBandConnection
 import { ZONE_PRESETS, getZoneWidth, setZoneWidth, type ZoneWidth } from '../motion';
 import { DRUM_INFO } from '../drums';
 
-export type PageId = 'home' | 'rhythm' | 'kit' | 'pads' | 'conduct' | 'tinyml';
+export type PageId = 'home' | 'rhythm' | 'kit' | 'pads' | 'conduct' | 'kendo' | 'tinyml';
 
 const CATS: { id: string; icon: string; label: string; pages: { id: PageId; href: string; label: string }[] }[] = [
   {
@@ -30,7 +30,8 @@ const CATS: { id: string; icon: string; label: string; pages: { id: PageId; href
       { id: 'pads', href: 'pads.html', label: '🎛 패드 · 녹음' },
     ],
   },
-  { id: 'classic', icon: '🎼', label: '클래식', pages: [{ id: 'conduct', href: 'conduct.html', label: '🎼 지휘하기' }] },
+  { id: 'classic', icon: '🎼', label: '지휘', pages: [{ id: 'conduct', href: 'conduct.html', label: '🎼 지휘하기' }] },
+  { id: 'kendo', icon: '⚔️', label: '검도', pages: [{ id: 'kendo', href: 'kendo.html', label: '⚔️ 검도 게임' }] },
   { id: 'ml', icon: '🧠', label: '머신러닝', pages: [{ id: 'tinyml', href: 'tinyml.html', label: '🧠 TinyML 내 스윙 학습' }] },
 ];
 
@@ -104,8 +105,8 @@ export function mountHeader(page: PageId): void {
 // 스틱 버튼 · 팝업
 // ---------------------------------------------------------------------------
 interface StickOpts {
-  /** 'stick' 드럼 스틱, 'baton' 지휘봉 */
-  kind?: 'stick' | 'baton';
+  /** 'stick' 드럼 스틱, 'baton' 지휘봉, 'sword' 검도 죽도 */
+  kind?: 'stick' | 'baton' | 'sword';
   /** 드럼 간격 설정을 보여 주고 연결 때 보드에 보낼지 */
   zones?: boolean;
   /** 처음 연결하면 맞추기 안내를 자동으로 열지 */
@@ -115,7 +116,7 @@ let conn: AirBandConnection | null = null;
 let opts: Required<StickOpts> = { kind: 'stick', zones: true, autoWizard: true };
 let state: ConnState = 'disconnected';
 let detail = '';
-const noun = () => (opts.kind === 'baton' ? '지휘봉' : '스틱');
+const noun = () => (opts.kind === 'baton' ? '지휘봉' : opts.kind === 'sword' ? '죽도' : '스틱');
 
 /** 지금 연결된 스틱 수 (보드 기준. 폰이면 1) */
 const stickN = () => conn?.stickCount ?? 0;
@@ -341,7 +342,7 @@ function renderWizard(extra?: { count?: number; result?: 'ok' | 'fail' }): void 
   if (!dlg) return;
   const n = noun();
   const two = stickN() >= 2;
-  const steps = opts.kind === 'baton' ? 2 : 3;
+  const steps = opts.kind === 'stick' ? 3 : 2;
   const dots = Array.from({ length: steps }, (_, i) => `<i class="${i + 1 === step ? 'on' : i + 1 < step ? 'done' : ''}"></i>`).join('');
   let body = '';
   let actions = '';
@@ -355,7 +356,7 @@ function renderWizard(extra?: { count?: number; result?: 'ok' | 'fail' }): void 
     body = `
       <div class="ab-ill ab-ill-front"><div class="screen">💻</div><div class="stick"></div></div>
       <h3>② 정면 맞추기</h3>
-      <p>${two ? `<b>두 ${n} 모두</b> ` : `${n}을 `}<b>화면(노트북) 쪽</b>으로 겨누고 가만히 드세요.<br />${opts.kind === 'baton' ? '그 방향이 오케스트라 가운데가 됩니다.' : '그 방향이 <b>스네어</b>(정면 북)가 됩니다.'}</p>`;
+      <p>${two ? `<b>두 ${n} 모두</b> ` : `${n}을 `}<b>화면(노트북) 쪽</b>으로 겨누고 가만히 드세요.<br />${opts.kind === 'baton' ? '그 방향이 오케스트라 가운데가 됩니다.' : opts.kind === 'sword' ? '그 방향이 <b>정면</b>(몬스터가 오는 쪽)이 됩니다.' : '그 방향이 <b>스네어</b>(정면 북)가 됩니다.'}</p>`;
     actions = `<button class="ghost" data-act="back">이전</button><button class="primary" data-act="center">시작 (2초)</button>`;
   } else {
     const order = [2, 0, 3, 4];
@@ -413,7 +414,7 @@ function act(a: string): void {
     countdown(2, () => {
       void conn?.send(CMD.recenter);
       renderWizard({ result: 'ok' });
-      setTimeout(() => go(opts.kind === 'baton' ? 0 : 3), 700);
+      setTimeout(() => go(opts.kind === 'stick' ? 3 : 0), 700);
     });
   }
 }

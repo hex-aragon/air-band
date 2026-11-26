@@ -1,0 +1,521 @@
+// 검도 게임: 다가오는 몬스터에게 표지판의 검도 기술(머리 · 손목 · 허리 · 찌르기)을 써서 물리친다
+//
+// [한눈에 보기]
+//   스틱(보드) ─BLE─▶ 모션 25Hz ─▶ SwingDetector(swing.ts) ─▶ 기술 ─┐
+//                └ 타격 패킷(휘두름 끝) ─────────────────────────────┤
+//   키보드 ↑/W 머리 · ↓/S 손목 · ←→/AD 허리 · 스페이스 찌르기 ─────────┼─▶ strike(기술) ─▶ 칠 거리 안의 가장 가까운 몬스터
+//   마우스 · 터치 밀기(아래 = 머리, 비스듬히 = 손목, 옆 = 허리, 톡 = 찌르기) ┘      맞는 기술이면 쓰러뜨림 · 점수 · 콤보
+//
+//   몬스터는 멀리서 걸어온다. 발밑 고리가 초록이 되면 칠 거리. 너무 가까이 오면 공격당해 체력이 준다.
+//   단계(5단계)마다 빨라지고 기술이 늘어난다(1 머리 · 허리 → 2 손목 → 3 찌르기). 3 · 5단계 끝엔 기술 여러 개를 연달아 써야 하는 대장.
+//   "기술 연습"은 몬스터가 칠 거리에서 기다려 준다 (공격 없음).
+
+import { mountHeader, attachStick, calibrate, stickConnected } from '../ui/header';
+mountHeader('kendo');
+
+import { AirBandConnection, CMD } from '../ble';
+import { SwingDetector, TECH_INFO, type Tech, type Swing } from './swing';
+import { KendoScene, webglOk, type MonsterKind, type MonsterView } from './scene';
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+// ---------------------------------------------------------------------------
+// 규칙 상수
+// ---------------------------------------------------------------------------
+/** 몬스터가 나타나는 거리 (m) */
+const SPAWN_DIST = 17;
+/** 칠 수 있는 거리 (m): 이 사이에 있을 때 기술이 닿는다 */
+const RANGE_NEAR = 1.3;
+const RANGE_FAR = 3.9;
+/** 가장 좋은 거리 (여기서 치면 점수 최고) */
+const SWEET = 2.5;
+/** 이보다 가까우면 몬스터가 공격 */
+const ATTACK_DIST = 1.1;
+const MAX_HP = 5;
+const STAGES = 5;
+
+interface Stage {
+  count: number;
+  speed: number; // m/s
+  every: number; // 몇 초마다 나오나
+  techs: Tech[];
+  boss: number; // 대장 기술 수 (0 = 대장 없음)
+}
+const STAGE: Stage[] = [
+  { count: 8, speed: 2.0, every: 2.6, techs: ['men', 'do'], boss: 0 },
+  { count: 10, speed: 2.4, every: 2.3, techs: ['men', 'do', 'kote'], boss: 0 },
+  { count: 12, speed: 2.7, every: 2.0, techs: ['men', 'do', 'kote', 'tsuki'], boss: 4 },
+  { count: 14, speed: 3.0, every: 1.8, techs: ['men', 'do', 'kote', 'tsuki'], boss: 0 },
+  { count: 16, speed: 3.4, every: 1.6, techs: ['men', 'do', 'kote', 'tsuki'], boss: 6 },
+];
+
+interface Monster extends MonsterView {
+  speed: number;
+  /** 기술 연습용: 칠 거리에서 멈춰 기다림 */
+  waits: boolean;
+}
+
+type Mode = 'menu' | 'play' | 'practice' | 'result';
+
+// ---------------------------------------------------------------------------
+// 상태
+// ---------------------------------------------------------------------------
+let mode: Mode = 'menu';
+let monsters: Monster[] = [];
+let nextId = 1;
+let stage = 0;
+let spawned = 0;
+let nextSpawnAt = 0;
+let bossSpawned = false;
+let hp = MAX_HP;
+let score = 0;
+let combo = 0;
+let maxCombo = 0;
+const techCount: Record<Tech, number> = { men: 0, kote: 0, do: 0, tsuki: 0 };
+let practiceQueue: Tech[] = [];
+let lastFrame = performance.now();
+let bannerUntil = 0;
+
+const canvas = $<HTMLCanvasElement>('world');
+let scene: KendoScene | null = null;
+try {
+  if (webglOk()) scene = new KendoScene(canvas);
+} catch (err) {
+  console.warn('3D를 못 띄움', err);
+}
+if (!scene) {
+  $('nogl').hidden = false;
+}
+
+const conn = new AirBandConnection();
+const detector = new SwingDetector();
+
+// ---------------------------------------------------------------------------
+// 소리 (합성: 휙 · 탁 · 쿵)
+// ---------------------------------------------------------------------------
+const ac = new AudioContext({ latencyHint: 'interactive' });
+const master = ac.createGain();
+master.gain.value = 0.8;
+master.connect(ac.destination);
+const noiseBuf = (() => {
+  const b = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
+  const d = b.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  return b;
+})();
+function noise(dur: number, f0: number, f1: number, gain: number, q = 1.2): void {
+  const t = ac.currentTime;
+  const src = ac.createBufferSource();
+  src.buffer = noiseBuf;
+  const bp = ac.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.Q.value = q;
+  bp.frequency.setValueAtTime(f0, t);
+  bp.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(gain, t + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  src.connect(bp).connect(g).connect(master);
+  src.start(t);
+  src.stop(t + dur + 0.05);
+}
+function tone(freq: number, dur: number, gain: number, type: OscillatorType = 'sine', at = 0): void {
+  const t = ac.currentTime + at;
+  const o = ac.createOscillator();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(gain, t + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(master);
+  o.start(t);
+  o.stop(t + dur + 0.05);
+}
+const sfx = {
+  whoosh: (p: number) => noise(0.22, 600, 3200, 0.25 + 0.35 * p, 0.8),
+  hit: () => {
+    noise(0.09, 2500, 1200, 0.9, 0.7);
+    tone(140, 0.18, 0.5, 'triangle');
+  },
+  kill: () => [660, 880, 1320].forEach((f, i) => tone(f, 0.16, 0.18, 'square', i * 0.06)),
+  wrong: () => tone(110, 0.25, 0.35, 'sawtooth'),
+  hurt: () => {
+    tone(70, 0.4, 0.8, 'sine');
+    noise(0.3, 400, 100, 0.5);
+  },
+  clear: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.3, 0.2, 'triangle', i * 0.12)),
+};
+
+// ---------------------------------------------------------------------------
+// 게임 진행
+// ---------------------------------------------------------------------------
+function startGame(): void {
+  void ac.resume();
+  mode = 'play';
+  monsters = [];
+  stage = 0;
+  hp = MAX_HP;
+  score = 0;
+  combo = 0;
+  maxCombo = 0;
+  for (const k of Object.keys(techCount) as Tech[]) techCount[k] = 0;
+  beginStage(0);
+  showScreen();
+}
+
+function beginStage(n: number): void {
+  stage = n;
+  spawned = 0;
+  bossSpawned = false;
+  nextSpawnAt = performance.now() + 2200;
+  const st = STAGE[n];
+  const newTech = n === 0 ? '머리 · 허리' : n === 1 ? '새 기술: 손목' : n === 2 ? '새 기술: 찌르기' : '';
+  banner(`${n + 1}단계`, [newTech, st.boss ? '끝에 대장 등장!' : ''].filter(Boolean).join(' · '));
+}
+
+function startPractice(): void {
+  void ac.resume();
+  mode = 'practice';
+  monsters = [];
+  practiceQueue = ['men', 'kote', 'do', 'tsuki'];
+  combo = 0;
+  banner('기술 연습', '몬스터가 칠 거리(초록 고리)에서 기다립니다. 표지판의 기술을 쓰세요');
+  spawnPractice();
+  showScreen();
+}
+
+function spawnPractice(): void {
+  const tech = practiceQueue[0];
+  if (!tech) {
+    banner('연습 끝!', '이제 게임 시작으로 도전하세요');
+    setTimeout(() => {
+      if (mode === 'practice') toMenu();
+    }, 2200);
+    return;
+  }
+  monsters.push(makeMonster(tech === 'tsuki' ? 'ghost' : 'slime', [tech], 1.6, 0, true));
+  showGuide(tech);
+}
+
+function makeMonster(kind: MonsterKind, seq: Tech[], speed: number, x: number, waits = false): Monster {
+  return { id: nextId++, kind, seq: [...seq], total: seq.length, dist: SPAWN_DIST, x, inRange: false, flinchAt: -Infinity, speed, waits };
+}
+
+function spawnNext(now: number): void {
+  const st = STAGE[stage];
+  if (spawned < st.count) {
+    if (now < nextSpawnAt) return;
+    const tech = st.techs[Math.floor(Math.random() * st.techs.length)];
+    const kind: MonsterKind = tech === 'tsuki' ? 'ghost' : Math.random() < 0.5 ? 'slime' : 'oni';
+    const x = [-0.9, 0, 0.9][Math.floor(Math.random() * 3)];
+    monsters.push(makeMonster(kind, [tech], st.speed * (0.9 + Math.random() * 0.2), x));
+    spawned++;
+    nextSpawnAt = now + st.every * 1000 * (0.75 + Math.random() * 0.5);
+    return;
+  }
+  if (st.boss && !bossSpawned && monsters.length === 0) {
+    bossSpawned = true;
+    const seq = Array.from({ length: st.boss }, () => st.techs[Math.floor(Math.random() * st.techs.length)]);
+    monsters.push(makeMonster('boss', seq, st.speed * 0.55, 0));
+    banner('대장 등장!', '표지판 순서대로 기술을 연달아 쓰세요');
+    return;
+  }
+  if (monsters.length === 0) {
+    // 단계 끝
+    sfx.clear();
+    if (stage + 1 >= STAGES) return finish(true);
+    beginStage(stage + 1);
+  }
+}
+
+/** 기술 쓰기: 칠 거리 안에서 가장 가까운 몬스터에게 */
+function strike(tech: Tech, power = 0.7, source: 'stick' | 'key' | 'touch' = 'key'): void {
+  void ac.resume();
+  scene?.slash(tech, power);
+  sfx.whoosh(power);
+  flashTech(tech, source);
+  techCount[tech]++;
+  if (mode !== 'play' && mode !== 'practice') return;
+  const target = monsters.filter((m) => m.dist <= RANGE_FAR && m.dist >= RANGE_NEAR * 0.6).sort((a, b) => a.dist - b.dist)[0];
+  if (!target) {
+    const near = monsters.slice().sort((a, b) => a.dist - b.dist)[0];
+    if (near) popText(near, '아직 멀어요', '#94a3b8');
+    return;
+  }
+  const want = target.seq[0];
+  if (want !== tech) {
+    combo = 0;
+    sfx.wrong();
+    popText(target, `✗ ${TECH_INFO[want].name}!`, '#fbbf24');
+    hint(`${TECH_INFO[tech].name}이 아니라 <b style="color:${TECH_INFO[want].color}">${TECH_INFO[want].name}</b> — ${TECH_INFO[want].how}`);
+    return;
+  }
+  sfx.hit();
+  target.seq.shift();
+  target.flinchAt = performance.now();
+  if (target.seq.length) {
+    // 대장: 맞으면 조금 밀려남
+    target.dist = Math.min(SPAWN_DIST, target.dist + 1.6);
+    popText(target, `${TECH_INFO[tech].hanja}!`, TECH_INFO[tech].color);
+    combo++;
+    return;
+  }
+  // 쓰러뜨림: 좋은 거리일수록 점수 ↑, 콤보 보너스
+  const timing = Math.max(0.5, 1 - Math.abs(target.dist - SWEET) / 3);
+  const pts = Math.round((target.kind === 'boss' ? 1000 : 100) * timing * (1 + combo * 0.1));
+  combo++;
+  maxCombo = Math.max(maxCombo, combo);
+  score += pts;
+  scene?.burst(target, tech);
+  sfx.kill();
+  popText(target, `${TECH_INFO[tech].name}! +${pts}`, TECH_INFO[tech].color);
+  monsters = monsters.filter((m) => m !== target);
+  if (mode === 'practice') {
+    practiceQueue.shift();
+    setTimeout(() => mode === 'practice' && spawnPractice(), 700);
+  }
+}
+
+function hurt(m: Monster): void {
+  hp--;
+  combo = 0;
+  sfx.hurt();
+  scene?.shake();
+  const f = $('hurt');
+  f.classList.remove('on');
+  void f.offsetWidth;
+  f.classList.add('on');
+  monsters = monsters.filter((x) => x !== m);
+  if (hp <= 0) finish(false);
+}
+
+function finish(win: boolean): void {
+  mode = 'result';
+  monsters = [];
+  let best = 0;
+  try {
+    best = Number(localStorage.getItem('airband.kendo.best') ?? 0);
+    if (score > best) localStorage.setItem('airband.kendo.best', String(score));
+  } catch {
+    // 저장 불가
+  }
+  const rank = !win ? (stage >= 2 ? 'B' : 'C') : hp >= 4 ? 'S' : hp >= 2 ? 'A' : 'B';
+  $('res-title').textContent = win ? '🏆 모든 몬스터를 물리쳤다!' : `💥 ${stage + 1}단계에서 쓰러졌다`;
+  $('res-rank').textContent = rank;
+  $('res-score').textContent = score.toLocaleString('ko-KR');
+  $('res-best').textContent = score > best ? '🎉 최고 기록!' : `최고 ${best.toLocaleString('ko-KR')}`;
+  $('res-combo').textContent = String(maxCombo);
+  $('res-techs').innerHTML = (Object.keys(techCount) as Tech[])
+    .map((t) => `<span style="--c:${TECH_INFO[t].color}">${TECH_INFO[t].name} <b>${techCount[t]}</b></span>`)
+    .join('');
+  showScreen();
+}
+
+function toMenu(): void {
+  mode = 'menu';
+  monsters = [];
+  showScreen();
+}
+
+// ---------------------------------------------------------------------------
+// 매 프레임
+// ---------------------------------------------------------------------------
+function frame(now: number): void {
+  const dt = Math.min(0.05, (now - lastFrame) / 1000);
+  lastFrame = now;
+  if (mode === 'play' || mode === 'practice') {
+    if (mode === 'play') spawnNext(now);
+    for (const m of [...monsters]) {
+      const stopAt = m.waits ? SWEET : -Infinity;
+      if (m.dist > stopAt) m.dist = Math.max(stopAt, m.dist - m.speed * dt);
+      m.inRange = m.dist <= RANGE_FAR && m.dist >= RANGE_NEAR * 0.6;
+      if (m.dist < ATTACK_DIST && mode === 'play') hurt(m);
+    }
+  }
+  scene?.sync(monsters);
+  renderHud(now);
+  requestAnimationFrame(frame);
+}
+
+// ---------------------------------------------------------------------------
+// 화면 (HUD · 글자 · 안내)
+// ---------------------------------------------------------------------------
+function showScreen(): void {
+  $('menu').hidden = mode !== 'menu';
+  $('result').hidden = mode !== 'result';
+  $('hud').hidden = mode !== 'play' && mode !== 'practice';
+  document.body.classList.toggle('playing', mode === 'play' || mode === 'practice');
+}
+
+function renderHud(now: number): void {
+  if (mode !== 'play' && mode !== 'practice') return;
+  $('hud-score').textContent = score.toLocaleString('ko-KR');
+  $('hud-combo').textContent = combo >= 2 ? `${combo} 콤보` : '';
+  $('hud-hp').textContent = mode === 'practice' ? '연습' : '❤'.repeat(Math.max(0, hp)) + '♡'.repeat(Math.max(0, MAX_HP - hp));
+  $('hud-stage').textContent = mode === 'practice' ? '기술 연습' : `${stage + 1} / ${STAGES}단계`;
+  $('banner').hidden = now > bannerUntil;
+  // 칠 거리 안 몬스터가 있으면 "지금!"
+  const ready = monsters.find((m) => m.inRange);
+  const now_ = $('now');
+  now_.hidden = !ready;
+  if (ready) {
+    const t = TECH_INFO[ready.seq[0]];
+    now_.innerHTML = `지금! <b style="color:${t.color}">${t.arrow} ${t.name}</b>`;
+  }
+}
+
+function banner(title: string, sub: string): void {
+  $('banner').innerHTML = `<b>${title}</b>${sub ? `<small>${sub}</small>` : ''}`;
+  $('banner').hidden = false;
+  bannerUntil = performance.now() + 2600;
+}
+
+function hint(html: string): void {
+  const el = $('hint');
+  el.innerHTML = html;
+  el.classList.remove('on');
+  void el.offsetWidth;
+  el.classList.add('on');
+}
+
+/** 몬스터 위에 떠오르는 글자 */
+function popText(m: { x: number; dist: number }, text: string, color: string): void {
+  const p = scene?.screenOf(m) ?? { x: window.innerWidth / 2, y: window.innerHeight / 3 };
+  const el = document.createElement('div');
+  el.className = 'pop';
+  el.textContent = text;
+  el.style.color = color;
+  const r = canvas.getBoundingClientRect();
+  el.style.left = `${p.x + r.left}px`;
+  el.style.top = `${p.y + r.top}px`;
+  document.body.append(el);
+  setTimeout(() => el.remove(), 900);
+}
+
+/** 쓴 기술 크게 (화면 가운데 아래) */
+function flashTech(tech: Tech, source: string): void {
+  const el = $('tech');
+  const t = TECH_INFO[tech];
+  el.innerHTML = `<span style="color:${t.color}">${t.hanja}</span><small>${t.name}${source === 'stick' ? ' 🥢' : ''}</small>`;
+  el.classList.remove('on');
+  void el.offsetWidth;
+  el.classList.add('on');
+}
+
+/** 기술 안내 카드에서 그 기술 강조 */
+function showGuide(tech: Tech | null): void {
+  for (const c of document.querySelectorAll<HTMLElement>('.guide [data-tech]')) c.classList.toggle('want', c.dataset.tech === tech);
+}
+
+function buildGuide(): void {
+  const g = $('guide');
+  g.innerHTML = (Object.keys(TECH_INFO) as Tech[])
+    .map((t) => {
+      const i = TECH_INFO[t];
+      return `<button data-tech="${t}" style="--c:${i.color}"><b>${i.arrow} ${i.name} <i>${i.hanja}</i></b><small>${i.how}</small><kbd>${i.key}</kbd></button>`;
+    })
+    .join('');
+  // 안내 카드를 눌러도 그 기술 (터치 화면용)
+  for (const b of g.querySelectorAll<HTMLButtonElement>('button')) b.addEventListener('click', () => strike(b.dataset.tech as Tech, 0.7, 'touch'));
+}
+
+// ---------------------------------------------------------------------------
+// 입력: 스틱 · 키보드 · 밀기
+// ---------------------------------------------------------------------------
+detector.onSwing = (s: Swing) => {
+  if (mode === 'menu' || mode === 'result') {
+    flashTech(s.tech, 'stick');
+    scene?.slash(s.tech, s.power);
+    sfx.whoosh(s.power);
+    return;
+  }
+  strike(s.tech, s.power, 'stick');
+};
+
+conn.onMotion = (m) => {
+  if ((m.hand ?? 0) !== 0) return; // 죽도는 하나 (스틱이 두 개면 첫 스틱)
+  scene?.setAim(m.headingDeg, m.elevationDeg);
+  detector.motion({ t: m.receivedAt, h: m.headingDeg, e: m.elevationDeg, g: m.accelG });
+};
+conn.onHit = (e) => {
+  if (e.hand !== 0 || e.cls === 1) return; // 킥(버튼 2)은 무시
+  detector.hit(e.receivedAt);
+};
+conn.onState = (s) => {
+  if (s === 'connected') {
+    void conn.send(CMD.drum); // 휘두름 끝을 타격 패킷으로 받는다
+    void conn.send(CMD.motionOn);
+    detector.reset();
+  }
+  $('stick-state').innerHTML = stickConnected() || s === 'connected' ? '🟢 죽도(스틱) 연결됨 — 휘둘러 보세요' : '스틱 없이도 OK — 키보드 · 화면 밀기';
+};
+$('connect').addEventListener('click', async () => {
+  void ac.resume();
+  if (stickConnected()) return conn.disconnect();
+  try {
+    await conn.connect();
+  } catch (err) {
+    console.warn('BLE 연결 실패', err);
+  }
+});
+$('phone').addEventListener('click', () => {
+  const started = conn.isPhone ? (conn.disconnect(), Promise.resolve()) : conn.connectPhone();
+  void ac.resume();
+  started.catch((err) => console.warn('폰 센서 시작 실패', err));
+});
+attachStick(conn, { kind: 'sword', zones: false });
+
+const KEY_TECH: Record<string, Tech> = { arrowup: 'men', w: 'men', arrowdown: 'kote', s: 'kote', arrowleft: 'do', arrowright: 'do', a: 'do', d: 'do', ' ': 'tsuki' };
+window.addEventListener('keydown', (ev) => {
+  if (ev.repeat || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  const k = ev.key.toLowerCase();
+  const tech = KEY_TECH[k];
+  if (tech) {
+    ev.preventDefault();
+    strike(tech, 0.7, 'key');
+    return;
+  }
+  if (k === 'enter' && (mode === 'menu' || mode === 'result')) startGame();
+  if (k === 'escape' && (mode === 'play' || mode === 'practice')) toMenu();
+  if (k === 'c') calibrate('center');
+});
+
+// 마우스 · 터치 밀기
+let down: { x: number; y: number; t: number } | null = null;
+canvas.addEventListener('pointerdown', (ev) => {
+  down = { x: ev.clientX, y: ev.clientY, t: ev.timeStamp };
+});
+canvas.addEventListener('pointerup', (ev) => {
+  if (!down) return;
+  const dx = ev.clientX - down.x;
+  const dy = ev.clientY - down.y;
+  down = null;
+  const len = Math.hypot(dx, dy);
+  if (len < 25) return strike('tsuki', 0.6, 'touch');
+  if (Math.abs(dx) > Math.abs(dy) * 1.2) return strike('do', 0.7, 'touch');
+  if (dy > 0) return strike(Math.abs(dx) > dy * 0.45 ? 'kote' : 'men', 0.7, 'touch');
+  strike('men', 0.6, 'touch');
+});
+
+$('start').addEventListener('click', startGame);
+$('practice').addEventListener('click', startPractice);
+$('res-retry').addEventListener('click', startGame);
+$('res-menu').addEventListener('click', toMenu);
+$('quit').addEventListener('click', toMenu);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && mode === 'play') toMenu();
+});
+
+buildGuide();
+showScreen();
+try {
+  const best = Number(localStorage.getItem('airband.kendo.best') ?? 0);
+  if (best) $('menu-best').textContent = `최고 기록 ${best.toLocaleString('ko-KR')}`;
+} catch {
+  // 저장 불가
+}
+requestAnimationFrame(frame);
+// 시험 · 디버그용
+(window as unknown as { __kendo: unknown }).__kendo = { strike, near: () => monsters.forEach((m) => (m.dist = SWEET)), state: () => ({ mode, stage, hp, score, combo, monsters: monsters.map((m) => ({ d: m.dist, seq: m.seq })) }) };
