@@ -141,6 +141,7 @@
       /* 내 노래 */
       .mytrack { display: grid; gap: 10px; margin-top: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 14px; }
       .mytrack[hidden], .mytrack [hidden] { display: none !important; }
+      #menu.dropping::after { content: '🎵 여기에 놓으면 내 음악 파일에 추가'; position: absolute; inset: 12px; display: grid; place-items: center; border: 3px dashed #60a5fa; border-radius: 20px; background: rgb(10 20 40 / 0.82); color: #dbeafe; font-size: 22px; font-weight: 800; z-index: 20; pointer-events: none; }
       .yt-add input { flex: 1; min-width: 0; padding: 12px 14px; font-size: 15px; border-radius: 12px; }
       .mytrack .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
       .mytrack small { color: var(--dim); font-size: 12px; }
@@ -313,11 +314,12 @@
         #start { padding: 12px 20px; }
       }
     </style>
-    <script type="module" crossorigin src="./assets/rhythm-Bfi0tffb.js"></script>
-    <link rel="modulepreload" crossorigin href="./assets/header-Dh3K5oAK.js">
-    <link rel="modulepreload" crossorigin href="./assets/audio-Dy887JFS.js">
-    <link rel="modulepreload" crossorigin href="./assets/view-BQ00PvTK.js">
-    <link rel="stylesheet" crossorigin href="./assets/header-BZ_7v_dm.css">
+    <script type="module" crossorigin src="./assets/rhythm-CIDdYaKu.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/header-C6hZ51p0.js">
+    <link rel="modulepreload" crossorigin href="./assets/audio-BV5Q1H5X.js">
+    <link rel="modulepreload" crossorigin href="./assets/three.module-BL4D9lYJ.js">
+    <link rel="modulepreload" crossorigin href="./assets/view-BwZZUyxA.js">
+    <link rel="stylesheet" crossorigin href="./assets/header-chkn2rXA.css">
     <link rel="stylesheet" crossorigin href="./assets/rhythm-CEfHcuIZ.css">
   </head>
   <body>
@@ -351,11 +353,27 @@
           </div>
           <div class="tabs" role="tablist" id="tabs">
             <button role="tab" data-tab="pop" aria-selected="true">⭐ 인기곡</button>
+            <button role="tab" data-tab="files" aria-selected="false">📁 내 음악 파일</button>
             <button role="tab" data-tab="mine" aria-selected="false">🔗 유튜브 링크로</button>
             <button role="tab" data-tab="practice" aria-selected="false">🎯 연습곡 (음악 없이)</button>
           </div>
           <div class="filters" id="filters"></div>
           <div class="grid" id="songs"></div>
+
+          <!-- 내 음악 파일 (main.ts setupFiles · library.ts) -->
+          <div class="mytrack" id="myfiles" hidden>
+            <div class="row">
+              <button id="file-add" class="primary">🎵 음악 파일 추가</button>
+              <input type="file" id="file-input" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.opus,.flac" multiple hidden />
+              <small>MP3 · M4A · WAV · OGG · FLAC, 여러 개 한 번에 · 이 화면에 <b>끌어다 놓아도</b> 됩니다</small>
+            </div>
+            <div class="row" id="file-tools" hidden>
+              <small>노트가 노래보다 너무 촘촘하거나 듬성하면 →</small>
+              <button id="bpm-half">BPM ÷2</button>
+              <button id="bpm-x2">BPM ×2</button>
+            </div>
+            <small>처음 한 번만 박자를 분석(몇 초)하고, 파일과 분석 결과를 <b>이 브라우저에만</b> 저장합니다(서버에 올리지 않음). 다음부터는 고르고 ▶ 시작하면 바로 노래가 나와요. 노트는 노래에서 실제로 드럼이 들리는 곳에 생깁니다.</small>
+          </div>
 
           <!-- 내 노래 (main.ts setupTracks) -->
           <div class="mytrack" id="mytrack" hidden>

@@ -5,37 +5,93 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Air Band</title>
     <style>
+      * { box-sizing: border-box; }
       body { margin: 0; background: #0b0d13; color: #eef0f6; min-height: 100vh; }
-      main { max-width: 960px; margin: 0 auto; padding: 32px 16px 48px; }
-      h1 { font-size: 28px; margin: 0 0 6px; letter-spacing: -0.02em; }
-      .lead { color: #8f97aa; margin: 0 0 28px; font-size: 15px; }
-      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
-      .card {
-        display: block; padding: 18px; border-radius: 14px; text-decoration: none; color: inherit;
-        background: #141722; border: 1px solid #222634; transition: transform 0.12s, border-color 0.12s;
+      main { max-width: 1080px; margin: 0 auto; padding: 28px 16px 48px; }
+      h1 { font-size: 30px; margin: 0 0 6px; letter-spacing: -0.02em; }
+      .lead { color: #8f97aa; margin: 0 0 22px; font-size: 15px; }
+      .games { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+      .game {
+        position: relative; display: flex; flex-direction: column; min-height: 320px; border-radius: 22px; overflow: hidden;
+        text-decoration: none; color: inherit; border: 1px solid #232838; background: #121521;
+        transition: transform 0.15s, box-shadow 0.15s, border-color 0.15s;
       }
-      .card:hover { transform: translateY(-2px); border-color: #7c5cff; }
-      .card .ic { font-size: 28px; }
-      .card b { display: block; font-size: 17px; margin: 8px 0 4px; }
-      .card small { color: #8f97aa; font-size: 13px; line-height: 1.5; }
-      .tip { margin-top: 28px; color: #8f97aa; font-size: 13px; line-height: 1.6; }
+      .game:hover { transform: translateY(-4px); border-color: var(--c); box-shadow: 0 18px 50px color-mix(in srgb, var(--c) 30%, transparent); }
+      .art { position: relative; flex: 1; min-height: 170px; display: grid; place-items: center; font-size: 84px; background: var(--bg); overflow: hidden; }
+      .art::after { content: ''; position: absolute; inset: 0; background: linear-gradient(transparent 55%, #121521); }
+      .art .big { position: relative; z-index: 1; filter: drop-shadow(0 10px 24px rgb(0 0 0 / 0.5)); transition: transform 0.2s; }
+      .game:hover .art .big { transform: scale(1.08) rotate(-4deg); }
+      .art .tag { position: absolute; top: 12px; left: 12px; z-index: 1; font-size: 12px; font-weight: 800; padding: 4px 10px; border-radius: 999px; background: rgb(0 0 0 / 0.45); color: #fff; }
+      .body { padding: 14px 18px 18px; display: grid; gap: 6px; }
+      .body b { font-size: 21px; letter-spacing: -0.01em; }
+      .body small { color: #a3abbe; font-size: 13.5px; line-height: 1.55; }
+      .body .how { color: var(--c); font-size: 13px; font-weight: 700; }
+      .play { margin-top: 6px; justify-self: start; padding: 9px 16px; border-radius: 12px; font-weight: 800; background: var(--c); color: #0b0d13; font-size: 14px; }
+      .drum { --c: #f59e0b; --bg: radial-gradient(circle at 30% 30%, #7c2d12, #1c1310 70%); }
+      .conduct { --c: #60a5fa; --bg: radial-gradient(circle at 70% 30%, #1e3a8a, #0d1424 70%); }
+      .kendo { --c: #f87171; --bg: radial-gradient(circle at 50% 20%, #4c1d95, #120b1f 70%); }
+      h2 { font-size: 15px; color: #8f97aa; margin: 30px 0 10px; font-weight: 700; }
+      .tools { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+      .tool { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-radius: 14px; text-decoration: none; color: inherit; background: #141722; border: 1px solid #222634; }
+      .tool:hover { border-color: #7c5cff; }
+      .tool .ic { font-size: 24px; }
+      .tool b { display: block; font-size: 15px; }
+      .tool small { color: #8f97aa; font-size: 12.5px; }
+      .tip { margin-top: 26px; color: #8f97aa; font-size: 13px; line-height: 1.6; }
+      @media (max-width: 860px) {
+        .games { grid-template-columns: 1fr; }
+        .game { min-height: 0; flex-direction: row; }
+        .art { flex: 0 0 120px; min-height: 150px; font-size: 56px; }
+        .art::after { background: linear-gradient(90deg, transparent 60%, #121521); }
+        .art .tag { display: none; }
+      }
     </style>
-    <script type="module" crossorigin src="./assets/main-DoldHm5g.js"></script>
-    <link rel="modulepreload" crossorigin href="./assets/header-Dh3K5oAK.js">
-    <link rel="stylesheet" crossorigin href="./assets/header-BZ_7v_dm.css">
+    <script type="module" crossorigin src="./assets/main-COV-8ekO.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/header-C6hZ51p0.js">
+    <link rel="stylesheet" crossorigin href="./assets/header-chkn2rXA.css">
   </head>
   <body>
     <main>
-      <h1>허공에서 치는 드럼 · 지휘</h1>
-      <p class="lead">누코드 NU40 스틱(또는 폰)을 연결하고 바로 놀아 보세요. 오른쪽 위 "스틱 연결" 버튼 하나로 연결 · 맞추기를 합니다.</p>
-      <div class="grid">
-        <a class="card" href="rhythm.html"><span class="ic">🎮</span><b>리듬 게임</b><small>유튜브 원곡 틀고 치기 (We Will Rock You 등) · 아무 유튜브 링크로</small></a>
-        <a class="card" href="kit.html"><span class="ic">🥁</span><b>드럼 키트</b><small>3D 드럼 세트를 자유롭게 · 스틱 방향 확인</small></a>
-        <a class="card" href="pads.html"><span class="ic">🎛</span><b>패드 · 녹음</b><small>패드로 치고 녹음 · MIDI · 공유 링크</small></a>
-        <a class="card" href="conduct.html"><span class="ic">🎼</span><b>지휘하기</b><small>지휘봉처럼 휘둘러 오케스트라 템포 · 셈여림 조절</small></a>
-        <a class="card" href="tinyml.html"><span class="ic">🧠</span><b>TinyML 내 스윙 학습</b><small>내 스윙을 모아 브라우저에서 학습 · 보드에 넣기</small></a>
+      <h1>허공에서 치고 · 지휘하고 · 베기</h1>
+      <p class="lead">누코드 NU40 스틱(또는 폰) 하나로 세 가지 게임을. 오른쪽 위 버튼 하나로 연결 · 맞추기를 합니다. 센서가 없어도 키보드 · 터치로 됩니다.</p>
+
+      <div class="games">
+        <a class="game drum" href="rhythm.html">
+          <div class="art"><span class="tag">🥢 스틱 1~2개</span><span class="big">🥁</span></div>
+          <div class="body">
+            <b>드럼 게임</b>
+            <small>내 음악 파일 · 유튜브 · 연습곡에 맞춰 링이 좁혀 오는 드럼을 친다. 스틱 두 개면 두 손 악보.</small>
+            <span class="how">방향 = 드럼 · 휘두름 = 타격</span>
+            <span class="play">▶ 플레이</span>
+          </div>
+        </a>
+        <a class="game conduct" href="conduct.html">
+          <div class="art"><span class="tag">🪄 지휘봉</span><span class="big">🎼</span></div>
+          <div class="body">
+            <b>지휘 게임</b>
+            <small>3D 오케스트라 앞에서 교향곡을 지휘. 내 박에 템포가, 휘두르는 크기에 셈여림이, 겨눈 쪽에 현악 · 관악이 따라온다.</small>
+            <span class="how">박 = 내려찍기 · 크기 = 셈여림 · 방향 = 파트</span>
+            <span class="play">▶ 플레이</span>
+          </div>
+        </a>
+        <a class="game kendo" href="kendo.html">
+          <div class="art"><span class="tag">⚔️ 죽도</span><span class="big">⚔️</span></div>
+          <div class="body">
+            <b>검도 게임</b>
+            <small>밤길에서 다가오는 몬스터를 검도 기술로 물리친다. 머리 · 손목 · 허리 · 찌르기, 5단계와 대장.</small>
+            <span class="how">휘두르는 방향 = 기술</span>
+            <span class="play">▶ 플레이</span>
+          </div>
+        </a>
       </div>
-      <p class="tip">스틱 없이도 됩니다: 키보드 · 마우스 · 터치, 또는 "📱 폰으로 치기".<br />Web Bluetooth는 PC 크롬 · 엣지, 안드로이드 크롬에서 동작합니다 (아이폰 사파리는 미지원).</p>
+
+      <h2>더 해 보기</h2>
+      <div class="tools">
+        <a class="tool" href="kit.html"><span class="ic">🥁</span><span><b>드럼 키트</b><small>3D 드럼 세트 자유 연주</small></span></a>
+        <a class="tool" href="pads.html"><span class="ic">🎛</span><span><b>패드 · 녹음</b><small>녹음 · MIDI · 공유 링크</small></span></a>
+        <a class="tool" href="tinyml.html"><span class="ic">🧠</span><span><b>TinyML 내 스윙 학습</b><small>브라우저에서 학습 · 보드에 넣기</small></span></a>
+      </div>
+      <p class="tip">Web Bluetooth는 PC 크롬 · 엣지, 안드로이드 크롬에서 동작합니다 (아이폰 사파리는 미지원 — "📱 이 폰을 스틱으로"는 됩니다).</p>
     </main>
   </body>
 </html>
