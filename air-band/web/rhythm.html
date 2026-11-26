@@ -232,6 +232,7 @@
         text-shadow: 0 0 50px var(--accent);
         z-index: 5;
       }
+      .count[hidden] { display: none; }
       /* 판정 글자: 화면 맨 위 가운데에 크게 (치는 순간마다 다시 튀어나옴) */
       #judge-big { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 6; pointer-events: none; display: grid; justify-items: center; gap: 2px; text-align: center; white-space: nowrap; }
       body:not(.playing) #judge-big { display: none; }
@@ -288,6 +289,9 @@
       }
       #yt-box iframe { width: 100%; height: 100%; border: 0; pointer-events: none; display: block; }
       body.playing #yt-box { bottom: 12px; }
+      /* 광고 중: 영상을 크게 보여 주고 "건너뛰기"를 누를 수 있게 */
+      body.yt-ad #yt-box { visibility: visible !important; width: min(480px, calc(100vw - 24px)); bottom: 96px; }
+      body.yt-ad #yt-box iframe { pointer-events: auto; }
       /* 박자 탭 중: 영상을 크게 가운데, 아래에 큰 탭 버튼 */
       #tap-overlay { position: fixed; inset: 0; z-index: 45; background: rgb(5 6 10 / 0.82); backdrop-filter: blur(4px); }
       #tap-overlay[hidden] { display: none; }
@@ -301,6 +305,42 @@
       .tap-dots i.on { background: #34d399; transform: scale(1.15); }
       #yt-tap { padding: 26px; font-size: 22px; font-weight: 800; border-radius: 16px; touch-action: manipulation; }
       #tap-cancel { justify-self: center; background: transparent; border: 0; color: var(--dim); }
+
+      /* 난이도 색: 1 초록 · 2 하늘 · 3 주황 · 4 빨강 (카드 · 거르기 · 난이도 고르기 모두 같은 색) */
+      .lv1 { --lv: #34d399; } .lv2 { --lv: #38bdf8; } .lv3 { --lv: #fb923c; } .lv4 { --lv: #f43f5e; }
+      .cover .lv[class*='lv'] { background: color-mix(in srgb, var(--lv) 85%, #000); color: #04140d; }
+      .cover .genre { position: absolute; left: 10px; bottom: 8px; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgb(0 0 0 / 0.45); color: #fff; }
+      .cover.thumb { background-size: cover; background-position: center; }
+      .filters button[class*='lv'] { color: var(--lv); }
+      .filters button[class*='lv'][aria-pressed='true'] { background: color-mix(in srgb, var(--lv) 22%, #141722); border-color: var(--lv); color: #fff; }
+      .yt-note { margin: -4px 0 12px; font-size: 13px; color: var(--dim); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+      .yt-note[hidden] { display: none; }
+      #opt-level { gap: 6px; flex-wrap: nowrap; }
+      .lvbtn { display: grid; gap: 0; justify-items: center; min-width: 74px; padding: 6px 8px !important; line-height: 1.15; border-color: color-mix(in srgb, var(--lv) 35%, var(--line)); }
+      .lvbtn i { font-style: normal; color: var(--lv); letter-spacing: 1px; font-size: 11px; }
+      .lvbtn b { font-size: 13px; }
+      .lvbtn small { font-size: 10px; color: var(--dim); white-space: nowrap; }
+      .seg .lvbtn[aria-pressed='true'] { background: color-mix(in srgb, var(--lv) 26%, #141722); border-color: var(--lv); box-shadow: 0 0 0 3px color-mix(in srgb, var(--lv) 25%, transparent); color: #fff; }
+      .seg .lvbtn[aria-pressed='true'] small { color: #e5e7eb; }
+      /* 무대 조명: 박마다 가장자리가 번쩍 (main.ts updateStageFx가 opacity · --h를 바꿈) */
+      #stage-fx { --h: 260; position: absolute; inset: 0; pointer-events: none; z-index: 3; opacity: 0; box-shadow: inset 0 0 120px 30px hsl(var(--h) 95% 60% / 0.75); background: radial-gradient(80% 60% at 50% 0%, hsl(var(--h) 95% 60% / 0.18), transparent 70%); }
+      #stage-fx.fever { box-shadow: inset 0 0 140px 40px rgb(255 200 40 / 0.8); }
+      #stage-fx.fever::after { content: 'FEVER'; position: absolute; right: 18px; bottom: 16px; font-weight: 900; font-style: italic; font-size: 22px; letter-spacing: 0.1em; color: #ffd23f; text-shadow: 0 0 16px rgb(255 190 40 / 0.9); }
+      /* 곡 소개 (카운트다운 동안) */
+      #intro { --h: 260; position: absolute; left: 50%; top: 30%; transform: translate(-50%, -50%); z-index: 6; pointer-events: none; display: grid; justify-items: center; gap: 6px; text-align: center; opacity: 0; }
+      #intro b { font-size: clamp(30px, 6vw, 60px); font-weight: 900; letter-spacing: -0.02em; text-shadow: 0 0 30px hsl(var(--h) 95% 60%); }
+      #intro .ig { font-size: 14px; color: hsl(var(--h) 90% 78%); font-weight: 700; letter-spacing: 0.05em; }
+      #intro .il { font-size: 15px; font-weight: 800; color: var(--lv); }
+      #intro.go { animation: intro 2.6s ease-out forwards; }
+      @keyframes intro { 0% { opacity: 0; transform: translate(-50%, -40%) scale(0.9); } 12%, 75% { opacity: 1; transform: translate(-50%, -50%) scale(1); } 100% { opacity: 0; transform: translate(-50%, -60%) scale(1.04); } }
+      /* 구간 표시: VERSE · BUILD UP · CHORUS! */
+      #section-banner { position: absolute; left: 0; right: 0; top: 21%; z-index: 5; pointer-events: none; text-align: center; font-weight: 900; font-style: italic; font-size: clamp(28px, 6vw, 64px); letter-spacing: 0.12em; color: #fff; opacity: 0; }
+      #section-banner[data-sec='chorus'] { color: #ffd23f; text-shadow: 0 0 30px rgb(255 190 40 / 0.9); }
+      #section-banner[data-sec='pre'] { color: #7dd3fc; }
+      #section-banner.go { animation: secb 1.4s ease-out forwards; }
+      @keyframes secb { 0% { opacity: 0; transform: translateX(-60px); } 15%, 60% { opacity: 0.95; transform: none; } 100% { opacity: 0; transform: translateX(60px); } }
+      @media (prefers-reduced-motion: reduce) { #stage-fx { display: none; } }
+      @media (max-width: 760px) { .dock .sel { flex-basis: 100%; } #opt-level { width: 100%; } .lvbtn { flex: 1; min-width: 0; } }
       @media (max-width: 560px) {
         .grid { grid-template-columns: repeat(2, 1fr); gap: 10px; }
         .cover { height: 84px; font-size: 38px; }
@@ -331,6 +371,9 @@
         </div>
       </div>
       <div class="count" id="count" hidden></div>
+      <div id="stage-fx"></div>
+      <div id="intro"></div>
+      <div id="section-banner"></div>
       <div id="judge-big" aria-live="off"><b id="jb-text"></b><span id="jb-sub"></span><span id="jb-combo"></span></div>
       <div id="yt-box" hidden><div id="yt-player"></div></div>
 
@@ -345,12 +388,13 @@
             <div class="stick-line" id="stick-line"></div>
           </div>
           <div class="tabs" role="tablist" id="tabs">
-            <button role="tab" data-tab="pop" aria-selected="true">⭐ 인기곡</button>
+            <button role="tab" data-tab="orig" aria-selected="true">🥁 Air Band 오리지널</button>
             <button role="tab" data-tab="files" aria-selected="false">📁 내 음악 파일</button>
-            <button role="tab" data-tab="mine" aria-selected="false">🔗 유튜브 링크로</button>
-            <button role="tab" data-tab="practice" aria-selected="false">🎯 연습곡 (음악 없이)</button>
+            <button role="tab" data-tab="yt" aria-selected="false">🎬 유튜브</button>
+            <button role="tab" data-tab="practice" aria-selected="false">🎯 기본기 (메트로놈)</button>
           </div>
           <div class="filters" id="filters"></div>
+          <p class="yt-note" id="yt-note" hidden>🎬 유튜브는 노래와 같이 치는 모드예요. 광고 · 버퍼링이 끼면 박자가 끊길 수 있어서, 처음엔 소리 없이 영상을 미리 틀어 광고를 넘긴 뒤 시작합니다. 끊김 없이 치려면 <b>🥁 오리지널</b>이나 <b>📁 내 음악 파일</b>(내가 가진 MP3)을 쓰세요.</p>
           <div class="grid" id="songs"></div>
 
           <!-- 내 음악 파일 (main.ts setupFiles · library.ts) -->

@@ -1,20 +1,20 @@
-// 검도 게임: 다가오는 몬스터에게 표지판의 검도 기술(머리 · 손목 · 허리 · 찌르기)을 써서 물리친다
+// 검도 게임: 다가오는 몬스터에게 표지판의 검도 기술(머리 · 손목 · 허리 · 찌름)을 써서 물리친다
 //
 // [한눈에 보기]
 //   스틱(보드) ─BLE─▶ 모션 25Hz ─▶ SwingDetector(swing.ts) ─▶ 기술 ─┐
 //                └ 타격 패킷(휘두름 끝) ─────────────────────────────┤
-//   키보드 ↑/W 머리 · ↓/S 손목 · ←→/AD 허리 · 스페이스 찌르기 ─────────┼─▶ strike(기술) ─▶ 칠 거리 안의 가장 가까운 몬스터
-//   마우스 · 터치 밀기(아래 = 머리, 비스듬히 = 손목, 옆 = 허리, 톡 = 찌르기) ┘      맞는 기술이면 쓰러뜨림 · 점수 · 콤보
+//   키보드 ↑/W 머리 · ↓/S 손목 · ←→/AD 허리 · 스페이스 찌름 ─────────┼─▶ strike(기술) ─▶ 칠 거리 안의 가장 가까운 몬스터
+//   마우스 · 터치 밀기(아래 = 머리, 비스듬히 = 손목, 옆 = 허리, 톡 = 찌름) ┘      맞는 기술이면 쓰러뜨림 · 점수 · 콤보
 //
 //   몬스터는 멀리서 걸어온다. 발밑 고리가 초록이 되면 칠 거리. 너무 가까이 오면 공격당해 체력이 준다.
-//   단계(5단계)마다 빨라지고 기술이 늘어난다(1 머리 · 허리 → 2 손목 → 3 찌르기). 3 · 5단계 끝엔 기술 여러 개를 연달아 써야 하는 대장.
+//   단계(5단계)마다 빨라지고 기술이 늘어난다(1 머리 · 허리 → 2 손목 → 3 찌름). 3 · 5단계 끝엔 기술 여러 개를 연달아 써야 하는 대장.
 //   "기술 연습"은 몬스터가 칠 거리에서 기다려 준다 (공격 없음).
 
 import { mountHeader, attachStick, calibrate, stickConnected } from '../ui/header';
 mountHeader('kendo');
 
 import { AirBandConnection, CMD } from '../ble';
-import { SwingDetector, TECH_INFO, type Tech, type Swing } from './swing';
+import { SwingDetector, TECH_INFO, type Tech, type Swing, type Quality } from './swing';
 import { KendoScene, webglOk, type MonsterKind, type MonsterView } from './scene';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -42,11 +42,21 @@ interface Stage {
   boss: number; // 대장 기술 수 (0 = 대장 없음)
 }
 const STAGE: Stage[] = [
-  { count: 8, speed: 2.0, every: 2.6, techs: ['men', 'do'], boss: 0 },
-  { count: 10, speed: 2.4, every: 2.3, techs: ['men', 'do', 'kote'], boss: 0 },
-  { count: 12, speed: 2.7, every: 2.0, techs: ['men', 'do', 'kote', 'tsuki'], boss: 4 },
+  // 실제 검도를 배우는 순서: 머리 → 손목 → 허리 → 찌름
+  { count: 6, speed: 1.9, every: 2.6, techs: ['men'], boss: 0 },
+  { count: 9, speed: 2.3, every: 2.3, techs: ['men', 'kote'], boss: 2 },
+  { count: 12, speed: 2.7, every: 2.0, techs: ['men', 'kote', 'do'], boss: 4 },
   { count: 14, speed: 3.0, every: 1.8, techs: ['men', 'do', 'kote', 'tsuki'], boss: 0 },
   { count: 16, speed: 3.4, every: 1.6, techs: ['men', 'do', 'kote', 'tsuki'], boss: 6 },
+];
+
+/** 2단 기술: 손목-머리 · 머리-머리 · 손목-허리 · 머리-허리 · 찌름-머리 */
+const BOSS_COMBOS: Tech[][] = [
+  ['kote', 'men'],
+  ['men', 'men'],
+  ['kote', 'do'],
+  ['men', 'do'],
+  ['tsuki', 'men'],
 ];
 
 interface Monster extends MonsterView {
@@ -75,6 +85,57 @@ const techCount: Record<Tech, number> = { men: 0, kote: 0, do: 0, tsuki: 0 };
 let practiceQueue: Tech[] = [];
 let lastFrame = performance.now();
 let bannerUntil = 0;
+/** 마지막으로 한판을 딴 시각 (잔심 보너스용) */
+let lastIpponAt = -Infinity;
+let ippons = 0;
+let zanshins = 0;
+let kiais = 0;
+
+// [설명] 정식 판정: 심판 깃발 2개 이상(크게 들기 · 칼 속도 · 바른 부위 중 2개)이어야 한판 → 몬스터가 쓰러진다.
+//   쉬운 판정: 기술만 맞으면 쓰러진다 (깃발은 점수만 바꿈).
+let strict = (() => {
+  try {
+    return localStorage.getItem('airband.kendo.strict') !== '0';
+  } catch {
+    return true;
+  }
+})();
+const DEBUG = new URLSearchParams(location.search).has('debug');
+
+// ---------------------------------------------------------------------------
+// 기합 (마이크, 선택): 칠 때 "머리!" 하고 소리치면 기검체 일치(氣劍體一致) 보너스
+// ---------------------------------------------------------------------------
+// [설명] 마이크 소리 크기(RMS)를 매 프레임 재서, 평소 소음보다 크게 튀면 "소리친 순간"으로 기억한다.
+//   소리는 저장하거나 보내지 않는다. 칠 때 ±0.6초 안에 소리쳤으면 기합으로 본다.
+const kiai = {
+  on: false,
+  analyser: null as AnalyserNode | null,
+  buf: new Float32Array(1024),
+  floor: 0.01,
+  loudAt: -Infinity,
+  level: 0,
+  async start(): Promise<void> {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false } });
+    const src = ac.createMediaStreamSource(stream);
+    this.analyser = ac.createAnalyser();
+    this.analyser.fftSize = 1024;
+    src.connect(this.analyser);
+    this.on = true;
+  },
+  poll(now: number): void {
+    if (!this.analyser) return;
+    this.analyser.getFloatTimeDomainData(this.buf);
+    let sum = 0;
+    for (const v of this.buf) sum += v * v;
+    const rms = Math.sqrt(sum / this.buf.length);
+    this.level = rms;
+    if (rms > Math.max(0.06, this.floor * 5)) this.loudAt = now;
+    else this.floor = this.floor * 0.98 + rms * 0.02; // 조용할 때만 평소 소음을 따라감
+  },
+  shouted(t: number): boolean {
+    return this.on && Math.abs(t - this.loudAt) < 600;
+  },
+};
 
 const canvas = $<HTMLCanvasElement>('world');
 let scene: KendoScene | null = null;
@@ -161,6 +222,7 @@ function startGame(): void {
   combo = 0;
   maxCombo = 0;
   for (const k of Object.keys(techCount) as Tech[]) techCount[k] = 0;
+  ippons = zanshins = kiais = 0;
   beginStage(0);
   showScreen();
 }
@@ -171,7 +233,7 @@ function beginStage(n: number): void {
   bossSpawned = false;
   nextSpawnAt = performance.now() + 2200;
   const st = STAGE[n];
-  const newTech = n === 0 ? '머리 · 허리' : n === 1 ? '새 기술: 손목' : n === 2 ? '새 기술: 찌르기' : '';
+  const newTech = n === 0 ? '기본: 머리치기' : n === 1 ? '새 기술: 손목' : n === 2 ? '새 기술: 허리' : n === 3 ? '새 기술: 찌름' : '';
   banner(`${n + 1}단계`, [newTech, st.boss ? '끝에 대장 등장!' : ''].filter(Boolean).join(' · '));
 }
 
@@ -217,9 +279,13 @@ function spawnNext(now: number): void {
   }
   if (st.boss && !bossSpawned && monsters.length === 0) {
     bossSpawned = true;
-    const seq = Array.from({ length: st.boss }, () => st.techs[Math.floor(Math.random() * st.techs.length)]);
+    // 대장 = 연속 기술(連續技): 실제 검도의 2단 기술을 이어 붙인다
+    const combos = BOSS_COMBOS.filter((c) => c.every((t) => st.techs.includes(t)));
+    const seq: Tech[] = [];
+    while (seq.length < st.boss) seq.push(...combos[Math.floor(Math.random() * combos.length)]);
+    seq.length = st.boss;
     monsters.push(makeMonster('boss', seq, st.speed * 0.55, 0));
-    banner('대장 등장!', '표지판 순서대로 기술을 연달아 쓰세요');
+    banner('대장 등장!', '연속 기술 — 표지판 순서대로 이어 치세요 (예: 손목-머리)');
     return;
   }
   if (monsters.length === 0) {
@@ -231,7 +297,7 @@ function spawnNext(now: number): void {
 }
 
 /** 기술 쓰기: 칠 거리 안에서 가장 가까운 몬스터에게 */
-function strike(tech: Tech, power = 0.7, source: 'stick' | 'key' | 'touch' = 'key'): void {
+function strike(tech: Tech, power = 0.7, source: 'stick' | 'key' | 'touch' = 'key', quality?: Quality): void {
   void ac.resume();
   scene?.slash(tech, power);
   sfx.whoosh(power);
@@ -252,7 +318,22 @@ function strike(tech: Tech, power = 0.7, source: 'stick' | 'key' | 'touch' = 'ke
     hint(`${TECH_INFO[tech].name}이 아니라 <b style="color:${TECH_INFO[want].color}">${TECH_INFO[want].name}</b> — ${TECH_INFO[want].how}`);
     return;
   }
+  // 심판 깃발: 스틱이면 품질 3가지, 키보드 · 터치는 2개(한판)로 친다. 기합을 넣었으면 기검체 일치
+  const q = quality ?? { lift: true, speed: true, target: true };
+  const flags = quality ? Number(q.lift) + Number(q.speed) + Number(q.target) : 2;
+  const shout = kiai.shouted(performance.now());
+  showFlags(flags, q, !!quality, shout);
+  if (strict && quality && flags < 2) {
+    // 유효 부족: 부위는 맞았지만 격자가 약하다 → 몬스터가 밀려나기만 한다
+    sfx.hit();
+    target.flinchAt = performance.now();
+    target.dist = Math.min(SPAWN_DIST, target.dist + 1.1);
+    popText(target, '유효 부족', '#cbd5e1');
+    hint(missingTip(tech, q));
+    return;
+  }
   sfx.hit();
+  if (shout) kiais++;
   target.seq.shift();
   target.flinchAt = performance.now();
   if (target.seq.length) {
@@ -264,19 +345,54 @@ function strike(tech: Tech, power = 0.7, source: 'stick' | 'key' | 'touch' = 'ke
   }
   // 쓰러뜨림: 좋은 거리일수록 점수 ↑, 콤보 보너스
   const timing = Math.max(0.5, 1 - Math.abs(target.dist - SWEET) / 3);
-  const pts = Math.round((target.kind === 'boss' ? 1000 : 100) * timing * (1 + combo * 0.1));
+  const bonus = (flags >= 3 ? 1.5 : 1) * (shout ? 1.3 : 1);
+  const pts = Math.round((target.kind === 'boss' ? 1000 : 100) * timing * (1 + combo * 0.1) * bonus);
+  ippons++;
+  lastIpponAt = performance.now();
   combo++;
   maxCombo = Math.max(maxCombo, combo);
   score += pts;
   scene?.burst(target, tech);
   sfx.kill();
-  popText(target, `${TECH_INFO[tech].name}! +${pts}`, TECH_INFO[tech].color);
+  popText(target, `${shout ? '기검체 일치! ' : ''}${TECH_INFO[tech].name} 한판! +${pts}`, TECH_INFO[tech].color);
   monsters = monsters.filter((m) => m !== target);
   if (mode === 'practice') {
     practiceQueue.shift();
     setTimeout(() => mode === 'practice' && spawnPractice(), 700);
   }
 }
+
+/** 심판 3명의 깃발 (2개 이상 = 한판) */
+function showFlags(n: number, q: Quality, sensor: boolean, shout: boolean): void {
+  const el = $('flags');
+  const lab = (ok: boolean, text: string) => `<span class="${ok ? 'ok' : ''}">${ok ? '✓' : '✗'} ${text}</span>`;
+  el.innerHTML =
+    `<div class="fl">${[0, 1, 2].map((i) => `<i class="${i < n ? 'up' : ''}" style="--d:${i * 70}ms"></i>`).join('')}</div>` +
+    `<b>${n >= 3 ? '완벽한 한판!' : n >= 2 ? '한판!' : '유효 부족'}</b>` +
+    (sensor ? `<small>${lab(q.lift, '크게 들기')}${lab(q.speed, '칼 속도')}${lab(q.target, '바른 부위')}${kiai.on ? lab(shout, '기합') : ''}</small>` : '');
+  el.className = '';
+  void el.offsetWidth;
+  el.className = `on f${n}`;
+}
+
+function missingTip(tech: Tech, q: Quality): string {
+  const t = TECH_INFO[tech];
+  if (!q.lift) return `<b>${t.name}</b>: 치기 전에 칼끝을 더 크게 들어 보세요 (振りかぶり)`;
+  if (!q.speed) return `<b>${t.name}</b>: 더 빠르고 힘 있게 — 손목을 짜듯이 "탁!" 끊어 치기`;
+  return `<b>${t.name}</b>: 칼끝이 ${tech === 'men' ? '상대 머리 높이' : tech === 'kote' ? '손목 높이(조금 아래)' : tech === 'do' ? '옆 아래 허리' : '목(정면)'}에서 멈추게`;
+}
+
+// 잔심(殘心): 친 뒤 바로 중단세로 돌아와 겨누면 보너스
+detector.onZanshin = () => {
+  if (performance.now() - lastIpponAt > 1800 || (mode !== 'play' && mode !== 'practice')) return;
+  lastIpponAt = -Infinity;
+  zanshins++;
+  score += 50;
+  const el = $('zanshin');
+  el.className = '';
+  void el.offsetWidth;
+  el.className = 'on';
+};
 
 function hurt(m: Monster): void {
   hp--;
@@ -309,7 +425,7 @@ function finish(win: boolean): void {
   $('res-combo').textContent = String(maxCombo);
   $('res-techs').innerHTML = (Object.keys(techCount) as Tech[])
     .map((t) => `<span style="--c:${TECH_INFO[t].color}">${TECH_INFO[t].name} <b>${techCount[t]}</b></span>`)
-    .join('');
+    .join('') + `<span style="--c:#f8fafc">한판 <b>${ippons}</b></span><span style="--c:#4ade80">잔심 <b>${zanshins}</b></span>${kiai.on ? `<span style="--c:#fbbf24">기합 <b>${kiais}</b></span>` : ''}`;
   showScreen();
 }
 
@@ -334,8 +450,13 @@ function frame(now: number): void {
       if (m.dist < ATTACK_DIST && mode === 'play') hurt(m);
     }
   }
+  kiai.poll(now);
   scene?.sync(monsters);
   renderHud(now);
+  const post = $('posture');
+  post.hidden = !stickConnected() || (mode !== 'play' && mode !== 'practice');
+  post.className = detector.chudan ? 'ok' : '';
+  post.textContent = detector.chudan ? '중단세 ✓' : '중단세로 겨누기';
   requestAnimationFrame(frame);
 }
 
@@ -426,12 +547,17 @@ function buildGuide(): void {
 // ---------------------------------------------------------------------------
 detector.onSwing = (s: Swing) => {
   if (mode === 'menu' || mode === 'result') {
+    if (DEBUG) $('dbg').textContent = `${s.tech} 들기 ${s.info.lift.toFixed(0)}° 끝(${s.info.endH.toFixed(0)},${s.info.endE.toFixed(0)}) 속도 ${s.info.rate.toFixed(0)}°/s`;
     flashTech(s.tech, 'stick');
     scene?.slash(s.tech, s.power);
     sfx.whoosh(s.power);
     return;
   }
-  strike(s.tech, s.power, 'stick');
+  strike(s.tech, s.power, 'stick', s.quality);
+  if (DEBUG) {
+    const i = s.info;
+    $('dbg').textContent = `${s.tech} 들기 ${i.lift.toFixed(0)}° 내림 ${i.de.toFixed(0)}° 좌우 ${i.dh.toFixed(0)}° 끝(${i.endH.toFixed(0)},${i.endE.toFixed(0)}) 속도 ${i.rate.toFixed(0)}°/s ${i.g.toFixed(2)}g`;
+  }
 };
 
 conn.onMotion = (m) => {
@@ -498,6 +624,34 @@ canvas.addEventListener('pointerup', (ev) => {
   if (dy > 0) return strike(Math.abs(dx) > dy * 0.45 ? 'kote' : 'men', 0.7, 'touch');
   strike('men', 0.6, 'touch');
 });
+
+function renderOpts(): void {
+  $('opt-strict').textContent = strict ? '⚖️ 판정: 정식 (깃발 2개 = 한판)' : '⚖️ 판정: 쉬움 (기술만 맞으면)';
+  $('opt-kiai').textContent = kiai.on ? '🎤 기합 켜짐 — 칠 때 "머리!"' : '🎤 기합 켜기 (마이크)';
+}
+$('opt-strict').addEventListener('click', () => {
+  strict = !strict;
+  try {
+    localStorage.setItem('airband.kendo.strict', strict ? '1' : '0');
+  } catch {
+    // 저장 불가
+  }
+  renderOpts();
+});
+$('opt-kiai').addEventListener('click', async () => {
+  if (kiai.on) return;
+  try {
+    await ac.resume();
+    await kiai.start();
+  } catch (err) {
+    $('opt-kiai').textContent = '🎤 마이크를 쓸 수 없어요';
+    console.warn('마이크', err);
+    return;
+  }
+  renderOpts();
+});
+renderOpts();
+if (DEBUG) $('dbg').hidden = false;
 
 $('start').addEventListener('click', startGame);
 $('practice').addEventListener('click', startPractice);

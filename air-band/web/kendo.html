@@ -81,6 +81,31 @@
         .panel h1 { font-size: 28px; }
         #hint { white-space: normal; width: calc(100% - 32px); text-align: center; }
       }
+
+      /* 심판 깃발 (한판 판정) */
+      #flags { position: absolute; left: 50%; top: 18%; transform: translateX(-50%); z-index: 6; pointer-events: none; display: grid; justify-items: center; gap: 4px; opacity: 0; text-align: center; }
+      #flags.on { animation: flagsin 1.6s ease-out forwards; }
+      #flags .fl { display: flex; gap: 14px; }
+      #flags .fl i { width: 26px; height: 34px; position: relative; }
+      #flags .fl i::before { content: ''; position: absolute; left: 2px; bottom: 0; width: 3px; height: 34px; background: #e5e7eb; border-radius: 2px; }
+      #flags .fl i::after { content: ''; position: absolute; left: 5px; top: 18px; width: 20px; height: 14px; background: #475569; border-radius: 2px; transition: top 0.18s, background 0.18s; }
+      #flags.on .fl i.up::after { animation: flagup 0.25s var(--d) ease-out forwards; }
+      @keyframes flagup { to { top: 0; background: #ef4444; } }
+      #flags b { font-size: clamp(28px, 5vw, 52px); font-weight: 900; color: #fff; text-shadow: 0 0 20px rgb(239 68 68 / 0.8); }
+      #flags.f3 b { color: #fde047; text-shadow: 0 0 24px rgb(250 204 21 / 0.9); }
+      #flags.f0 b, #flags.f1 b { font-size: 22px; color: #cbd5e1; text-shadow: none; }
+      #flags small { display: flex; gap: 10px; font-size: 13px; color: #94a3b8; flex-wrap: wrap; justify-content: center; }
+      #flags small .ok { color: #4ade80; }
+      @keyframes flagsin { 0% { opacity: 0; transform: translate(-50%, -10px); } 10%, 75% { opacity: 1; transform: translate(-50%, 0); } 100% { opacity: 0; } }
+      #zanshin { position: absolute; right: 18px; top: 40%; z-index: 6; pointer-events: none; font-size: 22px; font-weight: 900; color: #4ade80; opacity: 0; text-shadow: 0 0 14px rgb(74 222 128 / 0.6); }
+      #zanshin.on { animation: flagsin2 1.4s ease-out forwards; }
+      @keyframes flagsin2 { 0% { opacity: 0; transform: translateX(20px); } 15%, 70% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+      #posture { position: absolute; left: 16px; bottom: 96px; z-index: 5; font-size: 13px; font-weight: 800; padding: 6px 12px; border-radius: 999px; background: rgb(0 0 0 / 0.5); color: #94a3b8; border: 1px solid #334155; }
+      #posture.ok { color: #4ade80; border-color: #166534; }
+      #posture[hidden] { display: none; }
+      #dbg { position: absolute; left: 12px; top: 70px; z-index: 9; margin: 0; font: 12px ui-monospace, monospace; color: #e2e8f0; background: rgb(0 0 0 / 0.6); padding: 6px 8px; border-radius: 6px; pointer-events: none; }
+      #dbg[hidden] { display: none; }
+      .opts button { font-size: 13px; }
     </style>
   </head>
   <body>
@@ -101,6 +126,10 @@
       <div id="now" hidden></div>
       <div id="tech"></div>
       <div id="hint"></div>
+      <div id="flags"></div>
+      <div id="zanshin">殘心 잔심 ✓ <small>+50</small></div>
+      <div id="posture" hidden></div>
+      <pre id="dbg" hidden></pre>
       <div class="guide" id="guide"></div>
 
       <section class="overlay" id="menu">
@@ -111,11 +140,18 @@
             <button class="primary" id="start">▶ 게임 시작 (Enter)</button>
             <button id="practice">🥋 기술 연습</button>
           </div>
+          <div class="row opts">
+            <button id="opt-strict"></button>
+            <button id="opt-kiai"></button>
+          </div>
           <p class="small" id="stick-state">스틱 없이도 OK — 키보드 · 화면 밀기</p>
           <p class="small">
-            <b>스틱(죽도)</b>: 머리 = 위에서 아래로 곧게 · 손목 = 비스듬히 짧게 · 허리 = 옆으로 크게 · 찌르기 = 앞으로 쭉<br />
-            <b>키보드</b>: ↑ 머리 · ↓ 손목 · ← → 허리 · 스페이스 찌르기 &nbsp; <b>화면</b>: 아래로 밀기 · 비스듬히 · 옆으로 · 톡<br />
-            처음엔 위 메뉴 "죽도 연결" → 축 · 정면 맞추기 (정면 = 화면 쪽)
+            <b>기본 자세 = 중단세(中段勢)</b>: 두 손으로 잡고 칼끝을 상대 목 높이로. "정면 맞추기"를 이 자세로 하세요.<br />
+            <b>머리</b> 크게 들었다가 곧게 내려 머리 높이에서 멈춤 · <b>손목</b> 작게 들어 손목 높이(조금 아래)에서 멈춤 ·
+            <b>허리</b> 들었다가 비스듬히 옆 아래로 · <b>찌름</b> 중단세 그대로 앞으로 쭉<br />
+            <b>한판</b> = 심판 깃발 2개 이상 (크게 들기 · 칼 속도 · 바른 부위). 친 뒤 바로 중단세로 돌아오면 <b>잔심</b> 보너스<br />
+            <b>키보드</b>: ↑ 머리 · ↓ 손목 · ← → 허리 · 스페이스 찌름 &nbsp; <b>화면</b>: 아래로 밀기 · 비스듬히 · 옆으로 · 톡<br />
+            처음엔 위 메뉴 "죽도 연결" → 축 · 정면 맞추기 (정면 = 화면 쪽, 중단세로)
           </p>
           <p class="small" id="menu-best"></p>
         </div>

@@ -43,7 +43,11 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, html?: 
 };
 
 let stickBtn: HTMLButtonElement;
+/** 스틱이 하나만 연결돼 있을 때 보이는 "➕ 왼손 스틱" 버튼 (두 번째 스틱을 메뉴 안에 숨기지 않고 바로 보이게) */
+let addBtn: HTMLButtonElement;
 let pop: HTMLDivElement;
+/** "스틱 2개"로 연결을 시작했으면 true → 첫 스틱이 붙으면 맞추기 안내 대신 두 번째 스틱 연결을 권한다 */
+let wantTwo = false;
 
 /** 위 메뉴를 페이지 맨 위에 넣는다. 페이지 스크립트의 첫 줄에서 부를 것 (예전 #connect 등을 찾기 전에) */
 export function mountHeader(page: PageId): void {
@@ -70,9 +74,17 @@ export function mountHeader(page: PageId): void {
   const stick = el('div', 'ab-stick');
   stickBtn = el('button', 'ab-stick-btn') as HTMLButtonElement;
   stickBtn.type = 'button';
+  addBtn = el('button', 'ab-add-btn') as HTMLButtonElement;
+  addBtn.type = 'button';
+  addBtn.hidden = true;
+  // [주의] 블루투스 기기 고르기 창은 사용자 클릭 안에서만 열린다 → 두 번째 스틱도 버튼을 한 번 더 눌러야 한다
+  addBtn.addEventListener('click', () => {
+    pop.hidden = true;
+    conn?.connect().catch((err) => console.warn('두 번째 스틱 연결 실패', err));
+  });
   pop = el('div', 'ab-pop') as HTMLDivElement;
   pop.hidden = true;
-  stick.append(stickBtn, pop);
+  stick.append(addBtn, stickBtn, pop);
   top.append(brand, tabs, stick);
 
   // 예전 페이지 코드가 찾는 요소들 (보이지 않게)
@@ -129,6 +141,18 @@ function renderStickBtn(s: ConnState): void {
       : s === 'connecting'
         ? `<i class="dot"></i>연결 중…`
         : `<i class="dot"></i>${noun()} 연결`;
+  renderAddBtn();
+}
+
+function renderAddBtn(): void {
+  if (!addBtn) return;
+  const list = conn?.sticks ?? [];
+  const show = state === 'connected' && !!conn && !conn.isPhone && opts.kind === 'stick' && list.length > 0 && list.length < MAX_STICKS && webBluetoothSupport().ok;
+  addBtn.hidden = !show;
+  if (!show) return;
+  addBtn.innerHTML = `➕ ${HAND_NAME[1 - list[0].hand]} ${noun()}`;
+  addBtn.title = '두 번째 보드 전원을 켜고 누르세요 — 목록에서 아직 연결 안 된 AirBand를 고르면 됩니다';
+  addBtn.classList.toggle('pulse', wantTwo);
 }
 
 function togglePop(force?: boolean): void {
@@ -157,18 +181,30 @@ function togglePop(force?: boolean): void {
   } else {
     const bt = webBluetoothSupport();
     pop.append(el('div', 'ab-pop-title', `무엇으로 칠까요?`));
-    const board = el('button', 'ab-item', `<b>🥢 누코드 ${noun()}</b><small>블루투스로 AirBand-R 연결 (PC · 안드로이드 크롬)</small>`) as HTMLButtonElement;
+    const board = el('button', 'ab-item', `<b>🥢 누코드 ${noun()}${opts.kind === 'stick' ? ' 1개' : ''}</b><small>블루투스로 AirBand 연결 (PC · 안드로이드 크롬)</small>`) as HTMLButtonElement;
     board.disabled = !bt.ok;
     board.addEventListener('click', () => {
       pop.hidden = true;
+      wantTwo = false;
       clickCompat('connect');
     });
+    pop.append(board);
+    if (opts.kind === 'stick') {
+      const two = el('button', 'ab-item', `<b>🥢🥢 누코드 ${noun()} 2개 (양손)</b><small>보드 두 개 전원을 켜고 → 하나씩 차례로 고르기 (처음 = 오른손)</small>`) as HTMLButtonElement;
+      two.disabled = !bt.ok;
+      two.addEventListener('click', () => {
+        pop.hidden = true;
+        wantTwo = true;
+        clickCompat('connect');
+      });
+      pop.append(two);
+    }
     const phone = el('button', 'ab-item', `<b>📱 이 폰을 ${noun()}으로</b><small>보드 없이 폰을 쥐고 휘두르기 (폰에서)</small>`);
     phone.addEventListener('click', () => {
       pop.hidden = true;
       clickCompat('phone');
     });
-    pop.append(board, phone);
+    pop.append(phone);
     if (!bt.ok) pop.append(el('p', 'ab-note', bt.reason!));
     pop.append(el('p', 'ab-note', '센서가 없어도 키보드 · 마우스 · 터치로 할 수 있어요'));
   }
@@ -257,6 +293,13 @@ export function attachStick(c: AirBandConnection, o: StickOpts = {}): void {
     if (s === 'connected') {
       if (d && c.stickCount > 0 && /끊어졌/.test(d)) toast(d);
       if (opts.zones) void c.send(String(getZoneWidth()));
+      if (grew) wantTwo = false;
+      if (wantTwo && c.stickCount === 1 && !c.isPhone) {
+        // 첫 스틱만 붙음: 바로 두 번째를 고르게 (맞추기 안내는 두 개 다 붙은 뒤에)
+        toast(`✅ ${HAND_NAME[c.sticks[0]?.hand ?? 0]} 연결됨 — 이제 위의 [➕ ${HAND_NAME[1 - (c.sticks[0]?.hand ?? 0)]} ${noun()}]을 눌러 두 번째 보드를 고르세요`);
+        renderAddBtn();
+        return;
+      }
       if (grew) {
         toast(`✅ ${noun()} ${c.stickCount}개 연결됨 — 두 ${noun()}을 같이 맞춰요`);
         if (opts.autoWizard) openWizard(1);

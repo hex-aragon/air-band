@@ -41,6 +41,8 @@ import { createKitView } from '../kit/view';
 import { fitTaps, fitKnownTaps, templateChart, onsetChart, analyzeAudio, refindBeats, LEVEL_NAMES, type Analysis, type BeatGrid, type Level } from './music';
 import { listFiles, saveFile, loadData, deleteFile, updateAnalysis, fileIdOf, titleOfFile, type FileTrack } from './library';
 import { YouTubeTrack, YT_STATE, parseVideoId } from './youtube';
+import { ORIGINALS, buildOriginal, originalLengthMs, levelDesc, SECTION_LABEL, type OriginalSong, type OriginalBuild } from './originals';
+import { BackingSynth } from './synth';
 import { TrailRecorder, type TrailTake } from '../trail/trail';
 import { openStudio } from '../trail/studio';
 
@@ -143,9 +145,9 @@ interface Track {
 }
 type SavedTrack = Omit<Track, 'pop'> & { popId?: string };
 /** 곡 고르기에서 고른 것: 연습곡 · 유튜브 곡 · 아직 박자를 안 맞춘 인기곡 · 내 음악 파일 */
-type Pick_ = { kind: 'song'; song: Song } | { kind: 'track'; track: Track } | { kind: 'pop'; pop: PopSong } | { kind: 'file'; file: FileTrack };
-type Tab = 'practice' | 'pop' | 'mine' | 'files';
-let tab: Tab = 'pop';
+type Pick_ = { kind: 'song'; song: Song } | { kind: 'track'; track: Track } | { kind: 'pop'; pop: PopSong } | { kind: 'file'; file: FileTrack } | { kind: 'orig'; orig: OriginalSong };
+type Tab = 'orig' | 'files' | 'yt' | 'practice';
+let tab: Tab = 'orig';
 let levelFilter: 0 | Level = 0;
 
 
@@ -158,7 +160,9 @@ function saveTracks(): void {
   save('airband.rhythm.tracks', { list });
 }
 const bestKey = (p: Pick_) =>
-  p.kind === 'song'
+  p.kind === 'orig'
+    ? `orig:${p.orig.id}:${settings.level}`
+    : p.kind === 'song'
     ? p.song.id
     : p.kind === 'file'
       ? `${p.file.id}:${settings.level}`
@@ -167,7 +171,7 @@ const bestKey = (p: Pick_) =>
         : p.track.pop
           ? `pop:${p.track.pop.id}:${settings.level}`
           : `${p.track.id}:${settings.level}`;
-const titleOf = (p: Pick_) => (p.kind === 'song' ? p.song.title : p.kind === 'file' ? p.file.title : p.kind === 'pop' ? `${p.pop.title} — ${p.pop.artist}` : p.track.title);
+const titleOf = (p: Pick_) => (p.kind === 'orig' ? p.orig.title : p.kind === 'song' ? p.song.title : p.kind === 'file' ? p.file.title : p.kind === 'pop' ? `${p.pop.title} — ${p.pop.artist}` : p.track.title);
 
 // ---------------------------------------------------------------------------
 // 내 음악 파일 (이 브라우저에 저장 — library.ts)
@@ -199,10 +203,15 @@ let lastTake: TrailTake | null = null;
 
 interface AudioEvent {
   time: number; // 게임 시각 ms
-  kind: 'click' | 'guide' | 'auto'; // auto = 킥 자동 (소리 + 화면 킥 흔들림)
+  kind: 'click' | 'guide' | 'auto' | 'fn'; // auto = 킥 자동 (소리 + 화면 킥 흔들림), fn = 오리지널 곡 반주
   lane: number;
   accent: boolean;
+  fire?: (when: number) => void;
 }
+/** 오리지널 곡: 구간(벌스 · 후렴 …) — 화면 무대 효과 · "CHORUS!" 표시 */
+let sections: OriginalBuild['sections'] = [];
+let sectionIdx = -1;
+let synth: BackingSynth | null = null;
 let events: AudioEvent[] = [];
 let nextEvent = 0;
 
@@ -281,7 +290,8 @@ function scheduleAudio(t: number): void {
   while (nextEvent < events.length && events[nextEvent].time < t + SCHEDULE_AHEAD_MS) {
     const ev = events[nextEvent++];
     const when = Math.max(audio.ctx.currentTime, perfToAudioTime(songStart + ev.time));
-    if (ev.kind === 'click') playClickAt(ev.accent, when);
+    if (ev.kind === 'fn') ev.fire!(when);
+    else if (ev.kind === 'click') playClickAt(ev.accent, when);
     else if (ev.kind === 'auto') {
       audio.playAt(ev.lane, INPUT_VELOCITY, when);
       const at = songStart + ev.time;
@@ -299,6 +309,7 @@ const handsNow = (): 1 | 2 => (conn.stickCount >= 2 ? 2 : 1);
 
 function chartOf(p: Pick_): Chart | null {
   if (p.kind === 'pop') return null;
+  if (p.kind === 'orig') return origBuild(p.orig).chart;
   if (p.kind === 'song') return buildChart(p.song);
   if (p.kind === 'file') return fileReady?.id === p.file.id ? onsetChart(fileReady.analysis, settings.level, handsNow()) : null;
   const t = p.track;
@@ -306,11 +317,53 @@ function chartOf(p: Pick_): Chart | null {
   return null;
 }
 
+/** 오리지널 곡 악보 + 반주 (곡 · 난이도 · 손 수가 같으면 다시 만들지 않음) */
+let origCache: { key: string; build: OriginalBuild } | null = null;
+function origBuild(o: OriginalSong, level: Level = settings.level): OriginalBuild {
+  const key = `${o.id}:${level}:${handsNow()}`;
+  if (origCache?.key !== key) {
+    const build = buildOriginal(o, level, handsNow());
+    if (level !== settings.level) return build; // 난이도 고르기 화면의 노트 수 계산용 (캐시는 지금 난이도만)
+    origCache = { key, build };
+  }
+  return origCache.build;
+}
+
+/** 유튜브 광고 미리 넘기기 (소리 끄고 틀어 둠). 끝나면 다시 startSong */
+let warming: Promise<void> | null = null;
+function warmYouTube(t: Track, thenStart: boolean): void {
+  warming ??= (async () => {
+    try {
+      await yt.load(t.videoId);
+      await yt.warm(() => {
+        document.body.classList.add('yt-ad');
+        $('track-msg').textContent = '📺 광고가 나오는 중이면 끝날 때까지(또는 영상의 "건너뛰기"를 누를 때까지) 기다렸다가 시작해요';
+      });
+    } catch (err) {
+      $('track-msg').textContent = `⚠ ${err instanceof Error ? err.message : err}`;
+    }
+  })().finally(() => {
+    warming = null;
+    document.body.classList.remove('yt-ad');
+  });
+  $('start').textContent = '⏳ 영상 준비 중…';
+  void warming.then(() => {
+    const same = pick.kind === 'track' && pick.track === t;
+    if (same && thenStart && yt.warmed && state === 'menu') startSong();
+    else renderDock();
+  });
+}
+
 function startSong(): void {
   void audio.resume();
   stopTapping();
   if (pick.kind === 'pop') {
     selectPick({ kind: 'track', track: popTrack(pick.pop) });
+  }
+  if (pick.kind === 'track' && !yt.warmed) {
+    // 광고를 게임 전에 넘겨 둔다 (게임 중 광고로 박자가 끊기지 않게)
+    warmYouTube(pick.track, true);
+    return;
   }
   if (pick.kind === 'track' && !pick.track.grid) {
     // 처음 치는 노래: 영상을 틀고 박자를 몇 번 탭 → 그대로 게임 시작
@@ -388,6 +441,39 @@ function startGame(continueMs?: number): void {
     return;
   }
 
+  sections = [];
+  sectionIdx = -1;
+  if (pick.kind === 'orig') {
+    const o = pick.orig;
+    const build = origBuild(o);
+    synth ??= new BackingSynth(audio.ctx, audio.output);
+    const sy = synth;
+    sy.setTempo(chart.beatMs);
+    const tone = o.style;
+    for (let i = 0; i < LEAD_IN_BEATS; i++) events.push({ time: -(LEAD_IN_BEATS - i) * chart.beatMs, kind: 'click', lane: 0, accent: i === 0 });
+    for (const b of build.backing) {
+      const fire =
+        b.kind === 'drum'
+          ? (w: number) => audio.playAt(b.lane, b.vel, w)
+          : b.kind === 'bass'
+            ? (w: number) => sy.bass(b.midi, w, b.dur, b.vel)
+            : b.kind === 'pad'
+              ? (w: number) => sy.pad(b.midis, w, b.dur, tone.pad)
+              : (w: number) => sy.lead(b.midi, w, b.dur, b.vel, tone.lead);
+      events.push({ time: b.time, kind: 'fn', lane: 0, accent: false, fire });
+    }
+    if (settings.guide) for (const n of game.notes) events.push({ time: n.time, kind: 'guide', lane: n.lane, accent: false });
+    for (const n of kicks) events.push({ time: n.time, kind: 'auto', lane: KICK, accent: false });
+    events.sort((a, b) => a.time - b.time);
+    nextEvent = 0;
+    sections = build.sections;
+    songStart = performance.now() + 700 + LEAD_IN_BEATS * chart.beatMs;
+    setState('play');
+    $('hud-title').textContent = `${o.emoji} ${o.title}`;
+    showIntro(o);
+    return;
+  }
+
   song = pick.song;
   // 소리 이벤트 목록: 카운트인(항상) + 메트로놈 + 가이드
   for (let i = 0; i < LEAD_IN_BEATS; i++) {
@@ -407,6 +493,50 @@ function startGame(continueMs?: number): void {
   songStart = performance.now() + 500 + LEAD_IN_BEATS * chart.beatMs;
   setState('play');
   $('hud-title').textContent = song.title;
+}
+
+// ---------------------------------------------------------------------------
+// 무대 연출 (오리지널 곡): 시작 전 곡 소개 · 구간 표시 · 박자에 맞춰 번쩍이는 조명 · 콤보 FEVER
+// ---------------------------------------------------------------------------
+function showIntro(o: OriginalSong): void {
+  const el = $('intro');
+  el.style.setProperty('--h', String(o.style.hue));
+  el.innerHTML = `<span class="ig">${escapeHtml(o.style.genre)} · BPM ${o.bpm}</span><b>${o.emoji} ${escapeHtml(o.title)}</b><span class="il lv${settings.level}">${LV_BARS(settings.level)} ${LEVEL_NAMES[settings.level]}</span>`;
+  el.className = '';
+  void el.offsetWidth;
+  el.className = 'go';
+}
+
+function showSection(i: number): void {
+  const sec = sections[i];
+  const el = $('section-banner');
+  el.textContent = SECTION_LABEL[sec.name];
+  el.dataset.sec = sec.name;
+  el.className = '';
+  void el.offsetWidth;
+  el.className = 'go';
+}
+
+/**
+ * 무대 조명: 박마다 화면 가장자리가 번쩍 (후렴일수록 세게), 콤보 30 넘으면 금색 FEVER.
+ * 매 프레임 CSS 변수만 바꾼다 (그리기 비용 거의 없음).
+ */
+function updateStageFx(t: number): void {
+  const fx = $('stage-fx');
+  if (!chart || !sections.length) {
+    fx.style.opacity = '0';
+    return;
+  }
+  while (sectionIdx + 1 < sections.length && t >= sections[sectionIdx + 1].time) showSection(++sectionIdx);
+  const energy = sectionIdx >= 0 ? sections[sectionIdx].energy : 0.3;
+  const phase = t < 0 ? 1 : ((t % chart.beatMs) + chart.beatMs) % chart.beatMs / chart.beatMs; // 박 직후 0 → 다음 박 직전 1
+  const barBeat = Math.floor(t / chart.beatMs) % 4;
+  const pulse = (1 - phase) ** 2.2 * (barBeat === 0 ? 1 : 0.6);
+  const fever = (game?.combo ?? 0) >= 30;
+  fx.style.opacity = String(Math.min(1, 0.15 + energy * 0.85 * pulse + (fever ? 0.25 : 0)));
+  fx.classList.toggle('fever', fever);
+  const hue = pick.kind === 'orig' ? pick.orig.style.hue : 260;
+  fx.style.setProperty('--h', String(sections[sectionIdx]?.name === 'chorus' ? (hue + 40) % 360 : hue));
 }
 
 function finishSong(): void {
@@ -477,7 +607,11 @@ function setState(s: State): void {
   $('result').hidden = s !== 'result';
   $('hud').hidden = s !== 'play';
   $('count').hidden = true;
-  if (s !== 'play') $('progress').style.width = '0';
+  if (s !== 'play') {
+    $('progress').style.width = '0';
+    $('stage-fx').style.opacity = '0';
+    sections = [];
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -908,6 +1042,7 @@ function frame(now: number): void {
     }
 
     updateHud(t);
+    updateStageFx(t);
     if (game.finished && t > chart.durationMs) finishSong();
     else if (media === 'youtube' && yt.state === YT_STATE.ended) finishSong();
     else if (media === 'file' && t > fileEndMs + 300) finishSong();
@@ -935,7 +1070,9 @@ const mmss = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor((ms 
 const LV_HUE: Record<Level, number> = { 1: 150, 2: 200, 3: 265, 4: 330 };
 const samePick = (a: Pick_, b: Pick_) =>
   a.kind === b.kind &&
-  (a.kind === 'song'
+  (a.kind === 'orig'
+    ? a.orig === (b as { orig: OriginalSong }).orig
+    : a.kind === 'song'
     ? a.song === (b as { song: Song }).song
     : a.kind === 'pop'
       ? a.pop === (b as { pop: PopSong }).pop
@@ -966,7 +1103,19 @@ function card(it: Pick_): HTMLButtonElement {
   let desc = '';
   let need = '';
   let saved: Track | undefined;
-  if (it.kind === 'song') {
+  let genre = '';
+  let hue = -1;
+  let thumb = '';
+  if (it.kind === 'orig') {
+    const o = it.orig;
+    level = o.level;
+    emoji = o.emoji;
+    title = o.title;
+    genre = o.style.genre;
+    hue = o.style.hue;
+    sub = `${o.style.genre} · BPM ${o.bpm} · ${mmss(originalLengthMs(o))}`;
+    desc = o.why;
+  } else if (it.kind === 'song') {
     level = it.song.level;
     emoji = it.song.emoji ?? '🥁';
     title = it.song.title;
@@ -979,6 +1128,7 @@ function card(it: Pick_): HTMLButtonElement {
     title = it.pop.title;
     sub = it.pop.artist;
     desc = it.pop.why;
+    thumb = it.pop.videoId;
     saved = tracks.find((t) => t.pop === it.pop);
     need = saved?.grid ? '▶ 바로 시작' : '▶ 유튜브';
   } else if (it.kind === 'file') {
@@ -997,9 +1147,11 @@ function card(it: Pick_): HTMLButtonElement {
     desc = t.grid ? '박자 저장됨 — 바로 시작' : '처음 한 번 박자 8번 탭';
   }
   const b = best[bestKey(it)];
-  el.style.setProperty('--h', String(LV_HUE[level] + (title.length * 7) % 40));
+  el.style.setProperty('--h', String(hue >= 0 ? hue : LV_HUE[level] + (title.length * 7) % 40));
+  if (it.kind === 'track' && !it.track.pop) thumb = it.track.videoId;
+  const lvTag = it.kind === 'orig' || it.kind === 'song' || it.kind === 'pop' ? `<span class="lv lv${level}">${it.kind === 'orig' ? '추천 ' : ''}${LEVEL_NAMES[level]}</span>` : '';
   el.innerHTML = `
-    <div class="cover">${emoji}<span class="lv">${LEVEL_NAMES[level]}</span>${b ? `<span class="rank">${b.rank}</span>` : ''}${need ? `<span class="need">${need}</span>` : ''}</div>
+    <div class="cover${thumb ? ' thumb' : ''}"${thumb ? ` style="background-image:url(https://i.ytimg.com/vi/${thumb}/mqdefault.jpg)"` : ''}>${thumb ? '' : emoji}${lvTag}${genre ? `<span class="genre">${escapeHtml(genre)}</span>` : ''}${b ? `<span class="rank">${b.rank}</span>` : ''}${need ? `<span class="need">${need}</span>` : ''}</div>
     <div class="body"><span class="t">${escapeHtml(title)}</span><span class="a">${escapeHtml(sub)}</span>${desc ? `<span class="d">${escapeHtml(desc)}</span>` : ''}</div>`;
   if (it.kind === 'file') {
     const del = document.createElement('span');
@@ -1040,9 +1192,10 @@ function renderSongs(): void {
   const filters = $('filters');
   filters.replaceChildren();
   for (const lv of [0, 1, 2, 3, 4] as (0 | Level)[]) {
-    if (tab === 'mine' || tab === 'files') break;
+    if (tab === 'files') break;
     const f = document.createElement('button');
-    f.textContent = lv === 0 ? '전체' : LEVEL_NAMES[lv];
+    f.textContent = lv === 0 ? '전체' : `${LV_BARS(lv)} ${LEVEL_NAMES[lv]}`;
+    if (lv) f.className = `lv${lv}`;
     f.setAttribute('aria-pressed', String(levelFilter === lv));
     f.addEventListener('click', () => {
       levelFilter = lv;
@@ -1053,26 +1206,28 @@ function renderSongs(): void {
   const list = $('songs');
   list.replaceChildren();
   const items: Pick_[] =
-    tab === 'practice'
-      ? SONGS.filter((s) => !levelFilter || s.level === levelFilter).map((s) => ({ kind: 'song' as const, song: s }))
-      : tab === 'pop'
-        ? POP_SONGS.filter((p) => !levelFilter || p.level === levelFilter).map((p) => ({ kind: 'pop' as const, pop: p }))
+    tab === 'orig'
+      ? ORIGINALS.filter((o) => !levelFilter || o.level === levelFilter).map((o) => ({ kind: 'orig' as const, orig: o }))
+      : tab === 'practice'
+        ? SONGS.filter((s) => !levelFilter || s.level === levelFilter).map((s) => ({ kind: 'song' as const, song: s }))
         : tab === 'files'
           ? fileTracks.map((f) => ({ kind: 'file' as const, file: f }))
-          : tracks.filter((t) => !t.pop).map((t) => ({ kind: 'track' as const, track: t }));
+          : [
+              ...tracks.filter((t) => !t.pop && !levelFilter).map((t) => ({ kind: 'track' as const, track: t })),
+              ...POP_SONGS.filter((p) => !levelFilter || p.level === levelFilter).map((p) => ({ kind: 'pop' as const, pop: p })),
+            ];
   for (const it of items) list.append(card(it));
   if (!items.length) {
     const e = document.createElement('div');
     e.className = 'empty';
     e.textContent =
-      tab === 'mine'
-        ? '아직 없어요 — 아래 칸에 유튜브 링크를 붙여 넣으면 여기에 생깁니다'
-        : tab === 'files'
+      tab === 'files'
           ? '아직 없어요 — 아래 "음악 파일 추가"를 누르거나 MP3 파일을 이 화면에 끌어다 놓으세요'
           : '이 난이도의 곡이 없어요';
     list.append(e);
   }
-  $('mytrack').hidden = tab !== 'mine';
+  $('mytrack').hidden = tab !== 'yt';
+  $('yt-note').hidden = tab !== 'yt';
   $('myfiles').hidden = tab !== 'files';
   renderDock();
 }
@@ -1087,11 +1242,12 @@ function renderDock(): void {
     t && !t.grid
       ? `처음 한 번: 노래가 나오면 ${tapHintOf(t)} ${TAPS_NEEDED}번 탭 → 바로 게임`
       : c
-        ? `${pick.kind === 'song' ? LEVEL_NAMES[pick.song.level] : LEVEL_NAMES[settings.level]} · 노트 ${notes}개${settings.autoKick ? ' · 킥 자동' : ''}${handsNow() === 2 && pick.kind !== 'song' ? ' · 🥢🥢 두 손 악보' : ''}`
+        ? `${pick.kind === 'orig' ? `${pick.orig.style.genre} · ` : ''}${pick.kind === 'song' ? LEVEL_NAMES[pick.song.level] : LEVEL_NAMES[settings.level]} · 노트 ${notes}개${settings.autoKick ? ' · 킥 자동' : ''}${handsNow() === 2 && pick.kind !== 'song' ? ' · 🥢🥢 두 손 악보' : ''}`
         : pick.kind === 'file'
           ? '🎧 노래 준비 중…'
           : '';
   $('opt-level').hidden = pick.kind === 'song';
+  renderLevelSeg();
   $('file-tools').hidden = pick.kind !== 'file' || tab !== 'files';
   $('start').textContent = t && !t.grid ? '▶ 노래 틀기' : '▶ 시작';
   $('yt-sync').hidden = !t;
@@ -1109,6 +1265,7 @@ function selectPick(p: Pick_): void {
   if (tapping && !(p.kind === 'track' && p.track === tapping)) stopTapping();
   pick = p;
   if (p.kind === 'song') song = p.song;
+  if (p.kind === 'orig') origCache = null;
   if (p.kind === 'file' && fileReady?.id !== p.file.id) {
     const f = p.file;
     void prepareFile(f).then(() => {
@@ -1120,6 +1277,7 @@ function selectPick(p: Pick_): void {
   if (t && yt.videoId !== t.videoId) {
     void yt.load(t.videoId).then(
       () => {
+        if (pick.kind === 'track' && pick.track === t && state === 'menu') warmYouTube(t, false);
         if (yt.title && !t.pop && t.title !== yt.title) {
           t.title = yt.title;
           saveTracks();
@@ -1195,7 +1353,7 @@ async function startTapping(t: Track): Promise<void> {
 }
 
 function fitOf(t: Track, xs: number[]) {
-  return t.pop ? fitKnownTaps(xs, t.pop.bpm, t.pop.tapEvery) : fitTaps(xs);
+  return t.pop?.bpm ? fitKnownTaps(xs, t.pop.bpm, t.pop.tapEvery) : fitTaps(xs);
 }
 
 function addTap(perfTime: number): void {
@@ -1404,11 +1562,42 @@ function setupTracks(): void {
   }
 }
 
+/** 난이도 막대 ▮▮▯▯ */
+const LV_BARS = (lv: Level) => '▮'.repeat(lv) + '▯'.repeat(4 - lv);
+
+/**
+ * 난이도 고르기: 색 · 막대 · 이름 · 이 곡의 노트 수 · 어떤 걸 치는지 한 줄.
+ * [설명] "쉬움/보통"이라는 말만으로는 감이 안 와서, 고른 곡에서 실제로 몇 개를 치는지(초당 몇 개)를 같이 보여 준다.
+ */
 function renderLevelSeg(): void {
-  segmented<Level>('opt-level', [[1, '아주 쉬움'], [2, '쉬움'], [3, '보통'], [4, '어려움']], () => settings.level, (v) => {
-    settings.level = v;
-    renderSongs();
-  });
+  const box = $('opt-level');
+  box.replaceChildren();
+  for (const lv of [1, 2, 3, 4] as Level[]) {
+    const b = document.createElement('button');
+    b.className = `lvbtn lv${lv}`;
+    b.setAttribute('aria-pressed', String(settings.level === lv));
+    let count = '';
+    let rec = false;
+    let tip = '';
+    if (pick.kind === 'orig') {
+      const c = origBuild(pick.orig, lv).chart;
+      const n = c.notes.filter((x) => !settings.autoKick || x.lane !== KICK).length;
+      count = `${n}노트 · 초당 ${(n / (c.durationMs / 1000)).toFixed(1)}`;
+      rec = pick.orig.level === lv;
+      tip = levelDesc(lv);
+    } else if (pick.kind === 'track' || pick.kind === 'file') {
+      tip = ['', '2 · 4박(짝)만', '박마다', '8분음표', '16분음표'][lv];
+      rec = pick.kind === 'track' && pick.track.pop?.level === lv;
+    }
+    b.title = tip;
+    b.innerHTML = `<i>${LV_BARS(lv)}</i><b>${LEVEL_NAMES[lv]}${rec ? ' ★' : ''}</b><small>${count || tip}</small>`;
+    b.addEventListener('click', () => {
+      settings.level = lv;
+      save('airband.rhythm.settings', settings);
+      renderSongs();
+    });
+    box.append(b);
+  }
 }
 
 /** 버튼 여러 개 중 하나를 고르는 옵션 */
@@ -1570,13 +1759,11 @@ async function init(): Promise<void> {
   setupTracks();
   setupFiles();
   // 처음엔 인기곡 탭 · We Will Rock You. 저장된 내 음악 파일이 있으면 그 탭 · 가장 최근 곡
-  selectPick({ kind: 'pop', pop: POP_SONGS[0] });
+  // 처음엔 오리지널 탭 · 첫 곡 (광고 · 버퍼링 없이 바로 치는 순수 드럼 게임)
+  selectPick({ kind: 'orig', orig: ORIGINALS[0] });
   void listFiles().then((list) => {
     fileTracks = list;
-    if (list.length && state === 'menu' && pick.kind !== 'file') {
-      tab = 'files';
-      selectPick({ kind: 'file', file: list[0] });
-    }
+    if (state === 'menu' && tab === 'files') renderSongs();
   });
   setupOptions();
   applyView();

@@ -15,6 +15,8 @@ interface YTPlayer {
   getVideoData(): { title?: string };
   loadVideoById(id: string): void;
   cueVideoById(id: string): void;
+  mute(): void;
+  unMute(): void;
   destroy(): void;
 }
 interface YTNamespace {
@@ -138,5 +140,45 @@ export class YouTubeTrack {
   }
   pause(): void {
     this.player?.pauseVideo();
+  }
+
+  private warmedId = '';
+  get warmed(): boolean {
+    return this.loaded && this.warmedId === this.videoId;
+  }
+  /**
+   * 광고 미리 넘기기: 소리를 끈 채 영상을 틀어 두고, "진짜 영상"이 0.6초 넘게 재생되면 멈추고 처음으로 되감는다.
+   * [설명] 광고는 IFrame API로 끄거나 알아낼 수 없다. 대신 광고가 나오는 동안에는 본 영상의 재생 위치가 0에 머물러 있으므로,
+   *   위치가 움직이기 시작하면 광고가 끝난 것이다. 게임 전에 미리 해 두면 게임 도중에 광고로 박자가 끊기지 않는다.
+   *   (영상 길이가 짧은 노래는 보통 중간 광고가 없다)
+   * @param onAd 1.5초 넘게 진짜 영상이 안 나오면(광고 중일 가능성) 한 번 불린다
+   */
+  async warm(onAd?: () => void): Promise<void> {
+    const p = this.player;
+    if (!p || this.warmed) return;
+    const id = this.videoId;
+    p.mute();
+    p.playVideo();
+    const t0 = performance.now();
+    let told = false;
+    await new Promise<void>((resolve) => {
+      const tick = () => {
+        if (this.videoId !== id) return resolve();
+        if (p.getPlayerState() === YT_STATE.playing && p.getCurrentTime() > 0.6) return resolve();
+        const waited = performance.now() - t0;
+        if (waited > 1500 && !told) {
+          told = true;
+          onAd?.();
+        }
+        if (waited > 120000) return resolve(); // 2분 넘으면 그냥 진행
+        setTimeout(tick, 200);
+      };
+      tick();
+    });
+    if (this.videoId !== id) return;
+    p.pauseVideo();
+    p.seekTo(0, true);
+    p.unMute();
+    this.warmedId = id;
   }
 }

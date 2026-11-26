@@ -155,10 +155,10 @@ export function buildChart(song: Song): Chart {
 }
 
 /**
- * 인기곡: 공식 뮤직비디오(유튜브 임베드)를 틀고 친다. 음원 파일은 들어 있지 않다(저작권).
- *   유튜브 소리는 읽을 수 없으므로, 노래가 나오면 "짝"(스네어 · 손뼉)마다 몇 번 탭 → 박자 격자 → 악보.
- *   bpm은 대략값(탭을 박 번호에 맞출 때만 쓴다. 실제 박자는 탭에서 구함). tapEvery = 탭 하나가 몇 박인지.
- * videoId는 2026-10-14 YouTube oEmbed로 공식 영상 · 임베드 허용 확인.
+ * 유튜브 인기곡: 공식 영상(유튜브 임베드)을 틀고 친다. 음원 파일은 들어 있지 않다(저작권 · 유튜브 약관).
+ *   유튜브 소리는 읽을 수 없으므로, 노래가 나오면 박마다 몇 번 탭 → 박자 격자 → 악보.
+ *   bpm이 0이면 탭 간격만으로 박자를 찾는다(fitTaps). tapEvery = 탭 하나가 몇 박인지.
+ * videoId는 2026-11-27 YouTube oEmbed로 영상 · 공식 채널(제목 · 채널 이름) 확인.
  */
 export interface PopSong {
   id: string;
@@ -172,14 +172,39 @@ export interface PopSong {
   tapEvery: 1 | 2;
   tapHint: string;
 }
-const BACKBEAT = '드럼 "짝"(스네어) 소리마다';
+const BEAT = '"쿵 · 짝" 박마다 (발 구르듯 일정하게)';
+const pop = (id: string, title: string, artist: string, level: PopSong['level'], emoji: string, why: string, videoId: string): PopSong => ({
+  id,
+  title,
+  artist,
+  level,
+  emoji,
+  why,
+  videoId,
+  bpm: 0,
+  tapEvery: 1,
+  tapHint: BEAT,
+});
+
 export const POP_SONGS: PopSong[] = [
-  { id: 'wwry', title: 'We Will Rock You', artist: 'Queen', level: 1, emoji: '👏', why: '쿵쿵짝 반복 — 입문에 딱', videoId: '-tJYN-eG1zk', bpm: 81, tapEvery: 2, tapHint: '"쿵 쿵 짝"의 짝(손뼉)마다' },
-  { id: 'sna', title: 'Seven Nation Army', artist: 'The White Stripes', level: 2, emoji: '🥁', why: '아주 단순하고 일정한 드럼', videoId: '0J2QdDbelmY', bpm: 124, tapEvery: 1, tapHint: '드럼 "쿵" 소리(박)마다' },
-  { id: 'billie', title: 'Billie Jean', artist: 'Michael Jackson', level: 2, emoji: '🕴', why: '처음부터 끝까지 같은 리듬', videoId: 'Zi_XLOBDo_Y', bpm: 117, tapEvery: 2, tapHint: BACKBEAT },
-  { id: 'abtd', title: 'Another One Bites the Dust', artist: 'Queen', level: 2, emoji: '🎯', why: '느긋한 반복 리듬', videoId: 'rY0WxgSXdEE', bpm: 110, tapEvery: 2, tapHint: BACKBEAT },
-  { id: 'bib', title: 'Back in Black', artist: 'AC/DC', level: 3, emoji: '🖤', why: '기본 록 리듬의 교과서', videoId: 'pAgnJDJN4VA', bpm: 94, tapEvery: 2, tapHint: BACKBEAT },
-  { id: 'scar', title: 'Scar Tissue', artist: 'Red Hot Chili Peppers', level: 3, emoji: '🌶', why: '느리고 차분한 기본 리듬', videoId: 'mzJj5-lubeM', bpm: 89, tapEvery: 2, tapHint: BACKBEAT },
-  { id: 'otherside', title: 'Otherside', artist: 'Red Hot Chili Peppers', level: 3, emoji: '🌶', why: '일정한 8비트', videoId: 'rn_YodiJO6k', bpm: 123, tapEvery: 2, tapHint: BACKBEAT },
-  { id: 'dani', title: 'Dani California', artist: 'Red Hot Chili Peppers', level: 4, emoji: '🌶', why: '빠르고 필인이 많음', videoId: 'Sb5aq5HcS1A', bpm: 96, tapEvery: 2, tapHint: BACKBEAT },
+  pop('apt', 'APT.', 'ROSÉ & Bruno Mars', 2, '🍸', '신나는 록 비트 · 떼창', 'ekr2nIex040'),
+  pop('golden', 'Golden', 'HUNTR/X (KPop Demon Hunters)', 2, '✨', '시원한 팝 록 후렴 (공식 가사 영상)', 'yebNIHKAC4A'),
+  pop('sodapop', 'Soda Pop', 'Saja Boys (KPop Demon Hunters)', 2, '🥤', '통통 튀는 댄스 비트 (공식 가사 영상)', 'hAyPTJFgFEs'),
+  pop('wtts', 'Welcome to the Show', 'DAY6', 2, '🎸', '밴드 드럼 그대로 · 웅장한 후렴', 'RowlrvmyFEk'),
+  pop('happy', 'HAPPY', 'DAY6', 2, '😊', '밝은 밴드 8비트 (공식 가사 영상)', '2dFwndi4ung'),
+  pop('qwer-gomin', '고민중독', 'QWER', 3, '🎸', '빠른 걸밴드 록', 'ImuWa3SJulY'),
+  pop('qwer-sunny', '내 이름 맑음', 'QWER', 2, '☀️', '상쾌한 밴드 팝', 'AlirzLFEHUI'),
+  pop('tomboy', 'TOMBOY', '(G)I-DLE', 3, '🖤', '팝 펑크 기타 · 강한 스네어', 'Jh4QFaPmdss'),
+  pop('supernova', 'Supernova', 'aespa', 3, '💫', '쿵쿵 울리는 댄스 비트', 'phuiiNCxRMg'),
+  pop('antifragile', 'ANTIFRAGILE', 'LE SSERAFIM', 3, '🔥', '라틴 리듬 댄스', 'pyf8cbqyfPs'),
+  pop('jump', '뛰어(JUMP)', 'BLACKPINK', 3, '🦘', '하드한 EDM 록 드롭', 'CgCVZdcKcqY'),
+  pop('hdd', 'Happy Death Day', 'Xdinary Heroes', 4, '🤘', '밴드 록 · 필인 많음', 'fGubAEGT8f4'),
+  pop('good4u', 'good 4 u', 'Olivia Rodrigo', 3, '💥', '팝 펑크 질주', 'gNi_6U5Pm_o'),
+  pop('badidea', 'bad idea right?', 'Olivia Rodrigo', 3, '🎸', '거친 개러지 록', 'Dj9qJsJTsjQ'),
+  pop('emptiness', 'The Emptiness Machine', 'Linkin Park', 3, '⚙️', '묵직한 록 드럼', 'SRXH9AbT280'),
+  pop('enemy', 'Enemy', 'Imagine Dragons x J.I.D', 2, '🥁', '쿵쿵 짝 행진 비트', 'D9G1VOjN_84'),
+  pop('slave', 'I WANNA BE YOUR SLAVE', 'Måneskin', 3, '🎤', '록 밴드 그루브', 'yOb9Xaug35M'),
+  pop('beautiful', 'Beautiful Things', 'Benson Boone', 2, '🌅', '조용히 시작해서 폭발하는 후렴', 'Oa_RSwwpPaA'),
+  pop('hottogo', 'HOT TO GO!', 'Chappell Roan', 2, '💃', '응원 박수 같은 쉬운 비트', 'xaPNR-_Cfn0'),
+  pop('espresso', 'Espresso', 'Sabrina Carpenter', 1, '☕', '느긋하고 일정한 그루브', 'eVli-tstM5E'),
 ];
