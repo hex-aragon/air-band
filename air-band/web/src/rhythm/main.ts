@@ -32,13 +32,14 @@
 import { mountHeader, attachStick, calibrate, stickConnected } from '../ui/header';
 mountHeader('rhythm');
 
-import { AirBandConnection, CMD } from '../ble';
+import { AirBandConnection, CMD, HAND_NAME } from '../ble';
 import { DrumAudio } from '../audio';
 import { RhythmGame, WINDOW_MS, POINTS, type Judgement } from './game';
 import { SONGS, POP_SONGS, buildChart, type Chart, type Song, type PopSong } from './charts';
 import { zoneOfAim } from '../kit/scene';
 import { createKitView } from '../kit/view';
-import { fitTaps, fitKnownTaps, templateChart, LEVEL_NAMES, type BeatGrid, type Level } from './music';
+import { fitTaps, fitKnownTaps, templateChart, onsetChart, analyzeAudio, refindBeats, LEVEL_NAMES, type Analysis, type BeatGrid, type Level } from './music';
+import { listFiles, saveFile, loadData, deleteFile, updateAnalysis, fileIdOf, titleOfFile, type FileTrack } from './library';
 import { YouTubeTrack, YT_STATE, parseVideoId } from './youtube';
 import { TrailRecorder, type TrailTake } from '../trail/trail';
 import { openStudio } from '../trail/studio';
@@ -141,9 +142,9 @@ interface Track {
   pop?: PopSong; // 인기곡이면
 }
 type SavedTrack = Omit<Track, 'pop'> & { popId?: string };
-/** 곡 고르기에서 고른 것: 연습곡 · 내 노래(파일 · 유튜브) · 아직 파일을 안 고른 인기곡 */
-type Pick_ = { kind: 'song'; song: Song } | { kind: 'track'; track: Track } | { kind: 'pop'; pop: PopSong };
-type Tab = 'practice' | 'pop' | 'mine';
+/** 곡 고르기에서 고른 것: 연습곡 · 유튜브 곡 · 아직 박자를 안 맞춘 인기곡 · 내 음악 파일 */
+type Pick_ = { kind: 'song'; song: Song } | { kind: 'track'; track: Track } | { kind: 'pop'; pop: PopSong } | { kind: 'file'; file: FileTrack };
+type Tab = 'practice' | 'pop' | 'mine' | 'files';
 let tab: Tab = 'pop';
 let levelFilter: 0 | Level = 0;
 
@@ -156,8 +157,30 @@ function saveTracks(): void {
   const list: SavedTrack[] = tracks.map(({ id, title, videoId, grid, taps, mediaMs, pop }) => ({ id, title, videoId, grid, taps, mediaMs, popId: pop?.id }));
   save('airband.rhythm.tracks', { list });
 }
-const bestKey = (p: Pick_) => (p.kind === 'song' ? p.song.id : p.kind === 'pop' ? `pop:${p.pop.id}:${settings.level}` : p.track.pop ? `pop:${p.track.pop.id}:${settings.level}` : `${p.track.id}:${settings.level}`);
-const titleOf = (p: Pick_) => (p.kind === 'song' ? p.song.title : p.kind === 'pop' ? `${p.pop.title} — ${p.pop.artist}` : p.track.title);
+const bestKey = (p: Pick_) =>
+  p.kind === 'song'
+    ? p.song.id
+    : p.kind === 'file'
+      ? `${p.file.id}:${settings.level}`
+      : p.kind === 'pop'
+        ? `pop:${p.pop.id}:${settings.level}`
+        : p.track.pop
+          ? `pop:${p.track.pop.id}:${settings.level}`
+          : `${p.track.id}:${settings.level}`;
+const titleOf = (p: Pick_) => (p.kind === 'song' ? p.song.title : p.kind === 'file' ? p.file.title : p.kind === 'pop' ? `${p.pop.title} — ${p.pop.artist}` : p.track.title);
+
+// ---------------------------------------------------------------------------
+// 내 음악 파일 (이 브라우저에 저장 — library.ts)
+// ---------------------------------------------------------------------------
+// [설명] 파일은 브라우저 안에서 직접 재생하므로(AudioBufferSourceNode) 소리 파형을 읽을 수 있다 → 실제로 드럼이 들리는 곳에
+//   노트를 둔다(music.ts onsetChart). 처음 추가할 때 한 번만 분석하고 결과를 저장해서, 다음부터는 고르자마자 시작한다.
+//   재생도 오디오 엔진이 "정해진 순간"에 시작하므로 유튜브처럼 시계를 쫓아갈 필요가 없다 (판정이 가장 정확).
+let fileTracks: FileTrack[] = [];
+/** 지금 고른 파일의 디코딩된 소리 + 분석 (곡을 고를 때 미리 준비) */
+let fileReady: { id: string; buffer: AudioBuffer; analysis: Analysis } | null = null;
+let filePreparing: Promise<void> | null = null;
+let fileSource: AudioBufferSourceNode | null = null;
+let fileEndMs = 0;
 
 // ---------------------------------------------------------------------------
 // 상태
@@ -192,8 +215,11 @@ interface DirHint { lane: number; text: string; at: number }
 const hints: DirHint[] = [];
 
 // 스틱 상태
-let aimCls = -1; // 지금 스틱이 겨눈 드럼 (보드가 판정한 구역)
+let aimCls = -1; // 지금 스틱이 겨눈 드럼 (보드가 판정한 구역). 오른손(첫) 스틱
 let aimAt = -Infinity;
+/** 스틱 두 개: 손마다 겨눈 드럼 · 시각 [오른손, 왼손] */
+const aimByHand = [-1, -1];
+const aimAtByHand = [-Infinity, -Infinity];
 let minOffset = Infinity; // BLE 지터 제거용 (수신 시각 - 보드 시각)의 최솟값
 
 const audio = new DrumAudio();
@@ -208,7 +234,7 @@ let clickBuffers: { normal: AudioBuffer; accent: AudioBuffer } | null = null;
 
 // 내 노래 재생
 const yt = new YouTubeTrack($('yt-player'));
-let media: 'none' | 'youtube' = 'none'; // 지금 게임 · 탭 맞추기에서 쓰는 노래 시계
+let media: 'none' | 'youtube' | 'file' = 'none'; // 지금 게임 · 탭 맞추기에서 쓰는 노래
 let mediaLastT = 0; // 유튜브가 멈췄을 때(버퍼링) 시계를 이 위치에 붙잡아 둔다
 let mediaLastRead = -1;
 /** 탭으로 박자 맞추는 중이면 그 곡 */
@@ -268,11 +294,15 @@ function scheduleAudio(t: number): void {
 // 게임 진행
 // ---------------------------------------------------------------------------
 /** 고른 곡의 악보. 유튜브 곡인데 아직 박자를 안 맞췄으면 null */
+/** 연결된 스틱 수 → 악보 (스틱 둘이면 하이햇 + 스네어 같이 치는 노트가 생김) */
+const handsNow = (): 1 | 2 => (conn.stickCount >= 2 ? 2 : 1);
+
 function chartOf(p: Pick_): Chart | null {
   if (p.kind === 'pop') return null;
   if (p.kind === 'song') return buildChart(p.song);
+  if (p.kind === 'file') return fileReady?.id === p.file.id ? onsetChart(fileReady.analysis, settings.level, handsNow()) : null;
   const t = p.track;
-  if (t.grid) return templateChart(t.grid, settings.level, t.mediaMs || t.grid.firstBeatMs + 180000);
+  if (t.grid) return templateChart(t.grid, settings.level, t.mediaMs || t.grid.firstBeatMs + 180000, handsNow());
   return null;
 }
 
@@ -287,6 +317,14 @@ function startSong(): void {
     void startTapping(pick.track);
     return;
   }
+  if (pick.kind === 'file' && fileReady?.id !== pick.file.id) {
+    const want = pick.file;
+    $('track-msg').textContent = '🎧 노래 준비 중…';
+    void prepareFile(want).then(() => {
+      if (pick.kind === 'file' && pick.file === want && fileReady?.id === want.id && state === 'menu') startGame();
+    });
+    return;
+  }
   startGame();
 }
 
@@ -295,6 +333,10 @@ function startGame(continueMs?: number): void {
   let c = chartOf(pick);
   if (!c || pick.kind === 'pop') {
     $('track-msg').textContent = '먼저 "박자 맞추기"로 이 노래의 박자를 알려 주세요';
+    return;
+  }
+  if (pick.kind === 'file' && fileReady?.id !== pick.file.id) {
+    $('track-msg').textContent = '노래가 아직 준비되지 않았습니다 — 잠시 뒤 다시';
     return;
   }
   if (pick.kind === 'track' && (!yt.loaded || yt.videoId !== pick.track.videoId)) {
@@ -315,6 +357,23 @@ function startGame(continueMs?: number): void {
   game = new RhythmGame(settings.autoKick ? chart.notes.filter((n) => n.lane !== KICK) : chart.notes);
   popups.length = 0;
   events = [];
+
+  if (pick.kind === 'file') {
+    // 내 음악 파일: 노래만 (카운트인 · 메트로놈 · 가이드 없음). 0.6초 뒤 오디오 엔진이 정확히 그 순간에 재생 시작
+    songStart = performance.now() + 600;
+    const src = audio.ctx.createBufferSource();
+    src.buffer = fileReady!.buffer;
+    const gain = audio.ctx.createGain();
+    gain.gain.value = 0.8; // 내가 친 드럼 소리가 묻히지 않게 노래는 조금 작게
+    src.connect(gain).connect(audio.output);
+    src.start(Math.max(audio.ctx.currentTime, perfToAudioTime(songStart)));
+    fileSource = src;
+    fileEndMs = fileReady!.buffer.duration * 1000;
+    media = 'file';
+    setState('play');
+    $('hud-title').textContent = titleOf(pick);
+    return;
+  }
 
   if (pick.kind === 'track') {
     // 내 노래: 노래 자체가 박자를 알려 주므로 카운트인 · 메트로놈 · 가이드 소리 없이 노래만
@@ -367,6 +426,15 @@ function finishSong(): void {
 
 function stopMedia(): void {
   if (media === 'youtube') yt.pause();
+  if (fileSource) {
+    try {
+      fileSource.stop();
+    } catch {
+      // 이미 멈춤
+    }
+    fileSource.disconnect();
+    fileSource = null;
+  }
   media = 'none';
 }
 
@@ -420,7 +488,7 @@ function setState(s: State): void {
  * 모든 입력이 모이는 곳.
  * @param perfTime 친 순간의 performance.now() 값 (BLE는 수신 시각, 키보드·터치는 이벤트 시각)
  */
-function onInput(cls: number, perfTime: number, velocity = INPUT_VELOCITY): void {
+function onInput(cls: number, perfTime: number, velocity = INPUT_VELOCITY, hand = 0): void {
   if (cls < 0 || cls >= DRUMS) return;
   if (tapping) {
     addTap(perfTime);
@@ -428,7 +496,7 @@ function onInput(cls: number, perfTime: number, velocity = INPUT_VELOCITY): void
   }
   void audio.resume();
   audio.play(cls, velocity);
-  scene.hit(cls, velocity);
+  scene.hit(cls, velocity, hand);
   const now = performance.now();
   drumFlash[cls] = now;
 
@@ -479,13 +547,19 @@ function directionHint(hit: number, want: number): string {
 conn.onHit = (e) => {
   const offset = e.receivedAt - e.boardMs;
   if (offset < minOffset) minOffset = offset;
-  onInput(e.cls, e.boardMs + minOffset, e.velocity);
+  onInput(e.cls, e.boardMs + minOffset, e.velocity, e.hand);
 };
 conn.onMotion = (m) => {
-  if (state === 'play') trail.motion(m.receivedAt - songStart, m.headingDeg, m.elevationDeg);
-  aimCls = m.zone;
-  aimAt = m.receivedAt;
-  scene.setAim({ h: m.headingDeg, e: m.elevationDeg }, m.zone);
+  const hand = m.hand ?? 0;
+  // 연주 영상의 빛 궤적은 오른손(첫) 스틱 하나로 그린다
+  if (state === 'play' && hand === 0) trail.motion(m.receivedAt - songStart, m.headingDeg, m.elevationDeg);
+  aimByHand[hand] = m.zone;
+  aimAtByHand[hand] = m.receivedAt;
+  if (hand === 0) {
+    aimCls = m.zone;
+    aimAt = m.receivedAt;
+  }
+  scene.setAim({ h: m.headingDeg, e: m.elevationDeg }, m.zone, hand);
 };
 
 window.addEventListener('keydown', (ev) => {
@@ -731,17 +805,22 @@ function draw(now: number): void {
   ctx2d.fillStyle = isDark ? 'rgba(255,255,255,0.75)' : 'rgba(15,23,42,0.8)';
   ctx2d.fillRect(left, hitY - 2, trackW, 4);
 
-  // 스틱이 겨눈 줄: 판정선 위에 스틱 끝 표시
-  if (aiming >= 0) {
-    const cx = left + (aiming + 0.5) * laneW;
-    const hue = hueOf(aimCls);
+  // 스틱이 겨눈 줄: 판정선 위에 스틱 끝 표시 (오른손 = 꽉 찬 점, 왼손 = 고리)
+  for (const hand of [0, 1]) {
+    const col = now - aimAtByHand[hand] < AIM_STALE_MS ? columnOf(aimByHand[hand]) : -1;
+    if (col < 0) continue;
+    const both = hand === 1 && col === aiming;
+    const cx = left + (col + 0.5) * laneW + (both ? 14 : 0);
+    const hue = hueOf(aimByHand[hand]);
     ctx2d.save();
     ctx2d.shadowColor = `hsl(${hue}, 90%, 60%)`;
     ctx2d.shadowBlur = 12;
-    ctx2d.fillStyle = `hsl(${hue}, 90%, ${isDark ? 68 : 50}%)`;
+    ctx2d.fillStyle = ctx2d.strokeStyle = `hsl(${hue}, 90%, ${isDark ? 68 : 50}%)`;
+    ctx2d.lineWidth = 3;
     ctx2d.beginPath();
     ctx2d.arc(cx, hitY, 9, 0, Math.PI * 2);
-    ctx2d.fill();
+    if (hand === 0) ctx2d.fill();
+    else ctx2d.stroke();
     ctx2d.restore();
   }
 
@@ -831,6 +910,7 @@ function frame(now: number): void {
     updateHud(t);
     if (game.finished && t > chart.durationMs) finishSong();
     else if (media === 'youtube' && yt.state === YT_STATE.ended) finishSong();
+    else if (media === 'file' && t > fileEndMs + 300) finishSong();
   }
   draw(now);
   requestAnimationFrame(frame);
@@ -854,7 +934,14 @@ const mmss = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor((ms 
 
 const LV_HUE: Record<Level, number> = { 1: 150, 2: 200, 3: 265, 4: 330 };
 const samePick = (a: Pick_, b: Pick_) =>
-  a.kind === b.kind && (a.kind === 'song' ? a.song === (b as { song: Song }).song : a.kind === 'pop' ? a.pop === (b as { pop: PopSong }).pop : a.track === (b as { track: Track }).track);
+  a.kind === b.kind &&
+  (a.kind === 'song'
+    ? a.song === (b as { song: Song }).song
+    : a.kind === 'pop'
+      ? a.pop === (b as { pop: PopSong }).pop
+      : a.kind === 'file'
+        ? a.file.id === (b as { file: FileTrack }).file.id
+        : a.track === (b as { track: Track }).track);
 /** 인기곡의 유튜브 곡 (없으면 만들어서 목록에 넣는다. 박자는 브라우저에 저장) */
 function popTrack(p: PopSong): Track {
   let t = tracks.find((x) => x.pop === p || x.videoId === p.videoId);
@@ -894,6 +981,13 @@ function card(it: Pick_): HTMLButtonElement {
     desc = it.pop.why;
     saved = tracks.find((t) => t.pop === it.pop);
     need = saved?.grid ? '▶ 바로 시작' : '▶ 유튜브';
+  } else if (it.kind === 'file') {
+    const f = it.file;
+    level = settings.level;
+    emoji = '🎧';
+    title = f.title;
+    sub = `내 파일 · BPM ${Math.round(f.bpm)} · ${mmss(f.durationMs)}`;
+    desc = fileReady?.id === f.id ? '준비 완료 — 바로 시작' : '분석 저장됨 — 바로 시작';
   } else {
     const t = it.track;
     level = settings.level;
@@ -907,6 +1001,21 @@ function card(it: Pick_): HTMLButtonElement {
   el.innerHTML = `
     <div class="cover">${emoji}<span class="lv">${LEVEL_NAMES[level]}</span>${b ? `<span class="rank">${b.rank}</span>` : ''}${need ? `<span class="need">${need}</span>` : ''}</div>
     <div class="body"><span class="t">${escapeHtml(title)}</span><span class="a">${escapeHtml(sub)}</span>${desc ? `<span class="d">${escapeHtml(desc)}</span>` : ''}</div>`;
+  if (it.kind === 'file') {
+    const del = document.createElement('span');
+    del.className = 'del';
+    del.textContent = '✕';
+    del.title = '목록에서 지우기 (이 브라우저에 저장된 파일도 지움)';
+    del.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void deleteFile(it.file.id).then(refreshFiles);
+      fileTracks = fileTracks.filter((f) => f.id !== it.file.id);
+      if (fileReady?.id === it.file.id) fileReady = null;
+      if (samePick(it, pick)) selectPick({ kind: 'song', song: SONGS[0] });
+      renderSongs();
+    });
+    el.append(del);
+  }
   if (it.kind === 'track') {
     const del = document.createElement('span');
     del.className = 'del';
@@ -931,7 +1040,7 @@ function renderSongs(): void {
   const filters = $('filters');
   filters.replaceChildren();
   for (const lv of [0, 1, 2, 3, 4] as (0 | Level)[]) {
-    if (tab === 'mine') break;
+    if (tab === 'mine' || tab === 'files') break;
     const f = document.createElement('button');
     f.textContent = lv === 0 ? '전체' : LEVEL_NAMES[lv];
     f.setAttribute('aria-pressed', String(levelFilter === lv));
@@ -948,15 +1057,23 @@ function renderSongs(): void {
       ? SONGS.filter((s) => !levelFilter || s.level === levelFilter).map((s) => ({ kind: 'song' as const, song: s }))
       : tab === 'pop'
         ? POP_SONGS.filter((p) => !levelFilter || p.level === levelFilter).map((p) => ({ kind: 'pop' as const, pop: p }))
-        : tracks.filter((t) => !t.pop).map((t) => ({ kind: 'track' as const, track: t }));
+        : tab === 'files'
+          ? fileTracks.map((f) => ({ kind: 'file' as const, file: f }))
+          : tracks.filter((t) => !t.pop).map((t) => ({ kind: 'track' as const, track: t }));
   for (const it of items) list.append(card(it));
   if (!items.length) {
     const e = document.createElement('div');
     e.className = 'empty';
-    e.textContent = tab === 'mine' ? '아직 없어요 — 위 칸에 유튜브 링크를 붙여 넣으면 여기에 생깁니다' : '이 난이도의 곡이 없어요';
+    e.textContent =
+      tab === 'mine'
+        ? '아직 없어요 — 아래 칸에 유튜브 링크를 붙여 넣으면 여기에 생깁니다'
+        : tab === 'files'
+          ? '아직 없어요 — 아래 "음악 파일 추가"를 누르거나 MP3 파일을 이 화면에 끌어다 놓으세요'
+          : '이 난이도의 곡이 없어요';
     list.append(e);
   }
   $('mytrack').hidden = tab !== 'mine';
+  $('myfiles').hidden = tab !== 'files';
   renderDock();
 }
 
@@ -970,9 +1087,12 @@ function renderDock(): void {
     t && !t.grid
       ? `처음 한 번: 노래가 나오면 ${tapHintOf(t)} ${TAPS_NEEDED}번 탭 → 바로 게임`
       : c
-        ? `${pick.kind === 'song' ? LEVEL_NAMES[pick.song.level] : LEVEL_NAMES[settings.level]} · 노트 ${notes}개${settings.autoKick ? ' · 킥 자동' : ''}`
-        : '';
+        ? `${pick.kind === 'song' ? LEVEL_NAMES[pick.song.level] : LEVEL_NAMES[settings.level]} · 노트 ${notes}개${settings.autoKick ? ' · 킥 자동' : ''}${handsNow() === 2 && pick.kind !== 'song' ? ' · 🥢🥢 두 손 악보' : ''}`
+        : pick.kind === 'file'
+          ? '🎧 노래 준비 중…'
+          : '';
   $('opt-level').hidden = pick.kind === 'song';
+  $('file-tools').hidden = pick.kind !== 'file' || tab !== 'files';
   $('start').textContent = t && !t.grid ? '▶ 노래 틀기' : '▶ 시작';
   $('yt-sync').hidden = !t;
   $('yt-resync').hidden = !t?.grid || !!tapping;
@@ -989,6 +1109,12 @@ function selectPick(p: Pick_): void {
   if (tapping && !(p.kind === 'track' && p.track === tapping)) stopTapping();
   pick = p;
   if (p.kind === 'song') song = p.song;
+  if (p.kind === 'file' && fileReady?.id !== p.file.id) {
+    const f = p.file;
+    void prepareFile(f).then(() => {
+      if (pick.kind === 'file' && pick.file.id === f.id) renderSongs();
+    });
+  }
   const t = p.kind === 'track' ? p.track : null;
   $('yt-box').hidden = !t;
   if (t && yt.videoId !== t.videoId) {
@@ -1004,7 +1130,9 @@ function selectPick(p: Pick_): void {
       (err) => ($('track-msg').textContent = `⚠ ${err instanceof Error ? err.message : err}`),
     );
   }
-  $('track-msg').textContent = t
+  $('track-msg').textContent = p.kind === 'file'
+    ? `🎧 ${p.file.title} — BPM ${p.file.bpm.toFixed(1)}. ▶ 시작(Enter)을 누르면 바로 노래가 나옵니다`
+    : t
     ? t.grid
       ? `🎬 ${t.title} — 박자 저장됨 (BPM ${(60000 / t.grid.beatMs).toFixed(1)}). ▶ 시작을 누르세요`
       : `🎬 ${t.title} — ▶ 노래 틀기를 누르고, 노래에서 ${tapHintOf(t)} 스페이스(또는 스틱)를 ${TAPS_NEEDED}번 치면 바로 시작합니다`
@@ -1128,6 +1256,122 @@ function stopTapping(): void {
   stopMedia();
   renderTapping();
   renderDock();
+}
+
+// ---------------------------------------------------------------------------
+// 내 음악 파일: 추가(분석 · 저장) · 고르면 미리 준비 · BPM 고치기
+// ---------------------------------------------------------------------------
+async function refreshFiles(): Promise<void> {
+  fileTracks = await listFiles();
+  if (state === 'menu') renderSongs();
+}
+
+/** 저장된 파일을 읽어 디코딩 (곡을 고르자마자 미리 해 둬서 ▶ 시작이 바로 되게) */
+function prepareFile(f: FileTrack): Promise<void> {
+  if (fileReady?.id === f.id) return Promise.resolve();
+  const job = (async () => {
+    const data = await loadData(f.id);
+    if (!data) throw new Error('저장된 파일을 찾지 못했습니다 — 지우고 다시 추가해 주세요');
+    const buffer = await audio.ctx.decodeAudioData(await data.blob.arrayBuffer());
+    fileReady = { id: f.id, buffer, analysis: data.analysis };
+  })();
+  filePreparing = job.catch((err) => {
+    $('track-msg').textContent = `⚠ ${err instanceof Error ? err.message : err}`;
+  });
+  return filePreparing;
+}
+
+/** 파일 여러 개 추가: 디코딩 → 분석 → 저장. 마지막 곡을 골라 둔다 */
+async function addFiles(list: FileList | File[]): Promise<void> {
+  const files = [...list].filter((f) => f.type.startsWith('audio/') || /\.(mp3|m4a|aac|wav|ogg|oga|opus|flac|webm)$/i.test(f.name));
+  if (!files.length) {
+    $('track-msg').textContent = '⚠ 음악 파일이 아니에요 (MP3 · M4A · WAV · OGG · FLAC)';
+    return;
+  }
+  void audio.resume();
+  tab = 'files';
+  let last: FileTrack | null = null;
+  for (const [i, file] of files.entries()) {
+    const label = `${files.length > 1 ? `(${i + 1}/${files.length}) ` : ''}${file.name}`;
+    const known = fileTracks.find((f) => f.id === fileIdOf(file));
+    if (known) {
+      last = known;
+      continue;
+    }
+    try {
+      $('track-msg').textContent = `🎧 불러오는 중… ${label}`;
+      const buffer = await audio.ctx.decodeAudioData(await file.arrayBuffer());
+      $('track-msg').textContent = `🔎 박자 찾는 중… ${label} (몇 초 걸려요, 처음 한 번만)`;
+      await new Promise((r) => setTimeout(r, 30)); // 글자가 먼저 보이게
+      const analysis = await analyzeAudio(buffer);
+      const meta: FileTrack = {
+        id: fileIdOf(file),
+        title: titleOfFile(file.name),
+        size: file.size,
+        durationMs: buffer.duration * 1000,
+        bpm: analysis.bpm,
+        addedAt: Date.now(),
+      };
+      const stored = await saveFile(meta, file, analysis);
+      if (!stored) $('track-msg').textContent = '⚠ 브라우저 저장 공간이 부족해 이번 방문 동안만 기억합니다';
+      fileReady = { id: meta.id, buffer, analysis };
+      fileTracks = [meta, ...fileTracks.filter((f) => f.id !== meta.id)];
+      last = meta;
+    } catch (err) {
+      console.warn('음악 파일 추가 실패', file.name, err);
+      $('track-msg').textContent = `⚠ ${file.name}: 이 브라우저가 열 수 없는 파일이에요 (MP3 · M4A · WAV 권장)`;
+    }
+  }
+  await refreshFiles();
+  if (last) selectPick({ kind: 'file', file: fileTracks.find((f) => f.id === last!.id) ?? last });
+}
+
+/** BPM을 두 배 · 절반으로 다시 찾기 (노트가 너무 촘촘하거나 듬성할 때) */
+async function refindFileBpm(factor: number): Promise<void> {
+  if (pick.kind !== 'file') return;
+  const f = pick.file;
+  await prepareFile(f);
+  if (fileReady?.id !== f.id) return;
+  refindBeats(fileReady.analysis, factor);
+  f.bpm = fileReady.analysis.bpm;
+  await updateAnalysis(f, fileReady.analysis);
+  selectPick({ kind: 'file', file: f });
+}
+
+function setupFiles(): void {
+  const input = $<HTMLInputElement>('file-input');
+  $('file-add').addEventListener('click', () => input.click());
+  input.addEventListener('change', () => {
+    if (input.files?.length) void addFiles(input.files);
+    input.value = '';
+  });
+  $('bpm-x2').addEventListener('click', () => void refindFileBpm(2));
+  $('bpm-half').addEventListener('click', () => void refindFileBpm(0.5));
+  // 메뉴 화면 어디에 끌어다 놓아도 추가
+  const menu = $('menu');
+  let depth = 0;
+  const hasFiles = (ev: DragEvent) => [...(ev.dataTransfer?.types ?? [])].includes('Files');
+  menu.addEventListener('dragenter', (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    depth++;
+    menu.classList.add('dropping');
+  });
+  menu.addEventListener('dragover', (ev) => {
+    if (hasFiles(ev)) ev.preventDefault();
+  });
+  menu.addEventListener('dragleave', () => {
+    if (--depth <= 0) {
+      depth = 0;
+      menu.classList.remove('dropping');
+    }
+  });
+  menu.addEventListener('drop', (ev) => {
+    ev.preventDefault();
+    depth = 0;
+    menu.classList.remove('dropping');
+    if (ev.dataTransfer?.files.length) void addFiles(ev.dataTransfer.files);
+  });
 }
 
 function setupTracks(): void {
@@ -1257,11 +1501,21 @@ function showResult(): void {
 // ---------------------------------------------------------------------------
 // 연결 UI (자유 연주 화면과 같은 방식)
 // ---------------------------------------------------------------------------
+let lastHands = 1;
 conn.onState = (s) => {
   if (s === 'connected') {
     minOffset = Infinity;
-    void conn.send(CMD.motionOn); // 겨눈 곳 표시용
-  } else if (s === 'disconnected') aimAt = -Infinity;
+    void conn.send(CMD.motionOn); // 겨눈 곳 표시용 (스틱 모두)
+  } else if (s === 'disconnected') {
+    aimAt = -Infinity;
+    aimAtByHand.fill(-Infinity);
+  }
+  scene.setStickCount(s === 'connected' ? conn.stickCount : 1);
+  // 스틱 수가 바뀌면 악보(한 손 / 두 손)도 바뀐다 → 메뉴 다시 그리기
+  if (handsNow() !== lastHands) {
+    lastHands = handsNow();
+    if (state === 'menu') renderSongs();
+  }
   renderStickLine();
 };
 // 위 메뉴의 "스틱 연결"이 이 숨은 버튼들을 누른다 (ui/header.ts)
@@ -1285,8 +1539,13 @@ attachStick(conn, { kind: 'stick', zones: true });
 /** 메뉴 오른쪽 위 한 줄: 스틱 상태 · 지금 겨눈 드럼 */
 function renderStickLine(): void {
   const motion = performance.now() - aimAt < AIM_STALE_MS;
+  const now = performance.now();
   $('stick-line').innerHTML = !stickConnected()
     ? '스틱 없이도 OK — 키보드 <b>D F J K</b> · <b>스페이스</b>(킥) · 화면 터치'
+    : conn.stickCount >= 2
+      ? `🟢 스틱 2개 · ${[0, 1]
+          .map((h) => `${HAND_NAME[h]} <b>${now - aimAtByHand[h] < AIM_STALE_MS ? (DRUM_NAMES[aimByHand[h]] ?? '?') : '—'}</b>`)
+          .join(' · ')}`
     : motion
       ? `🟢 스틱 연결됨 · 지금 겨눈 곳 <b>${DRUM_NAMES[aimCls] ?? '?'}</b>`
       : '🟢 스틱 연결됨 · 방향 데이터 없음 (보드 버튼으로 칠 수 있어요)';
@@ -1309,8 +1568,16 @@ document.addEventListener('pointerdown', (ev) => {
 async function init(): Promise<void> {
   renderStickLine();
   setupTracks();
-  // 처음엔 인기곡 탭 · We Will Rock You
+  setupFiles();
+  // 처음엔 인기곡 탭 · We Will Rock You. 저장된 내 음악 파일이 있으면 그 탭 · 가장 최근 곡
   selectPick({ kind: 'pop', pop: POP_SONGS[0] });
+  void listFiles().then((list) => {
+    fileTracks = list;
+    if (list.length && state === 'menu' && pick.kind !== 'file') {
+      tab = 'files';
+      selectPick({ kind: 'file', file: list[0] });
+    }
+  });
   setupOptions();
   applyView();
   resize();

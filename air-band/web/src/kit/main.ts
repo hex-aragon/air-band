@@ -40,20 +40,22 @@ let lastMotionAt = -Infinity;
 let pointerAim: Aim | null = null;
 const sensorAiming = () => performance.now() - lastMotionAt < MOTION_STALE_MS;
 
-function hit(cls: number, velocity: number): void {
+function hit(cls: number, velocity: number, hand = 0): void {
   audio.play(cls, velocity);
-  scene.hit(cls, velocity);
+  scene.hit(cls, velocity, hand);
 }
 
 // ---------------------------------------------------------------------------
 // 센서 (연결 버튼은 위 메뉴가 숨은 #connect · #phone을 누른다)
 // ---------------------------------------------------------------------------
-conn.onHit = (e) => hit(e.cls, e.velocity);
+conn.onHit = (e) => hit(e.cls, e.velocity, e.hand);
 conn.onMotion = (m: MotionEvent) => {
-  lastMotionAt = m.receivedAt;
-  scene.setAim({ h: m.headingDeg, e: m.elevationDeg }, m.zone);
+  const hand = m.hand ?? 0;
+  if (hand === 0) lastMotionAt = m.receivedAt; // 마우스 조준과 다투는 건 오른손(첫 스틱)만
+  scene.setAim({ h: m.headingDeg, e: m.elevationDeg }, m.zone, hand);
 };
 conn.onState = (state) => {
+  scene.setStickCount(state === 'connected' ? conn.stickCount : 1);
   if (state === 'connected') void conn.send(CMD.motionOn);
   else lastMotionAt = -Infinity;
 };

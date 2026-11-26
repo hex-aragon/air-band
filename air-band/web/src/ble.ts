@@ -29,15 +29,18 @@ export const CMD = { recenter: 'c', axis: 'a', motionOn: 'm', motionOff: 'x', co
 export interface AxisResult {
   ok: boolean;
   axis: [number, number, number];
+  /** 어느 스틱의 결과인지 (0 오른손 · 1 왼손). 폰이면 없음 */
+  hand?: number;
 }
 
 /** 타격 이벤트 (패킷 8바이트 + 수신 시각) */
 export interface HitEvent {
-  hand: number; // 0 = 오른손, 1 = 왼손
+  hand: number; // 0 = 오른손, 1 = 왼손 (스틱 두 개면 연결 순서로 정함 — AirBandConnection 참고)
   mode: number; // 0 = 드럼
   cls: number; // 0 스네어 · 1 킥 · 2 하이햇 · 3 탐 · 4 크래시
   velocity: number; // 0~127
-  boardMs: number; // 보드 millis (uint32)
+  /** 보드 millis를 페이지 시계 쪽으로 옮긴 값 (보드마다 따로 맞춤). 판정은 이 값 + 페이지의 minOffset(≈0) */
+  boardMs: number;
   receivedAt: number; // 브라우저 수신 시각 (performance.now)
 }
 
@@ -48,6 +51,8 @@ export interface MotionEvent {
   elevationDeg: number; // + = 위
   accelG: number; // 가속도 크기 (가만히 있으면 약 1g)
   receivedAt: number;
+  /** 어느 스틱인지 (0 오른손 · 1 왼손). 파싱 직후엔 없고 연결 객체가 채운다 */
+  hand?: number;
 }
 
 export type ConnState = 'disconnected' | 'connecting' | 'connected';
@@ -114,22 +119,82 @@ export function webBluetoothSupport(): { ok: boolean; reason?: string } {
   return { ok: true };
 }
 
+/** 스틱 두 개까지: 0 = 오른손, 1 = 왼손 */
+export const MAX_STICKS = 2;
+export const HAND_NAME = ['오른손', '왼손'] as const;
+
+/** 연결된 보드 하나 (스틱 하나) */
+interface Board {
+  device: BluetoothDevice;
+  hand: number;
+  tx: BluetoothRemoteGATTCharacteristic | null;
+  rx: BluetoothRemoteGATTCharacteristic | null;
+  /** 사용자가 끊은 게 아니면 true → 연결이 끊기면 자동으로 다시 붙는다 */
+  want: boolean;
+  ready: boolean;
+  /** GATT 쓰기는 한 번에 하나만 가능해서 줄 세워 보낸다 (보드마다) */
+  writeChain: Promise<void>;
+  /** (수신 시각 - 보드 시각)의 최솟값 = 이 보드 시계 → 페이지 시계 변환값 */
+  minOffset: number;
+  onNotify: (ev: Event) => void;
+  onDisconnect: () => void;
+}
+
+/** 화면에 보여 줄 스틱 정보 */
+export interface StickInfo {
+  hand: number;
+  name: string;
+  ready: boolean;
+}
+
+// [설명] 스틱 두 개 (2026-11)
+//   보드마다 따로 BLE 연결을 하나씩 만든다(Board). 두 보드는 펌웨어가 같아서 패킷의 hand 바이트가 둘 다 0이므로,
+//   "몇 번째로 연결했나"로 손을 정한다: 처음 = 오른손, 두 번째 = 왼손. 바꾸기(swapHands)도 된다.
+//   한 번 정한 손은 기기 id로 브라우저에 저장해서, 다음에 다시 연결해도 같은 손이 된다.
+//   두 보드의 millis()는 서로 다른 시계라 그대로 섞으면 판정이 틀어진다. 그래서 보드마다
+//   "가장 빨리 도착한 패킷의 (수신 시각 - 보드 시각)"을 기억해 boardMs를 페이지 시계(performance.now) 쪽으로 옮겨서 넘긴다.
+//   (페이지가 하던 minOffset 계산은 그대로 둬도 0 근처가 되어 결과가 같다)
+const HAND_KEY = 'airband.hands';
+function loadHands(): Record<string, number> {
+  try {
+    return JSON.parse(localStorage.getItem(HAND_KEY) ?? '{}') as Record<string, number>;
+  } catch {
+    return {};
+  }
+}
+function saveHand(id: string, hand: number): void {
+  try {
+    const m = loadHands();
+    m[id] = hand;
+    localStorage.setItem(HAND_KEY, JSON.stringify(m));
+  } catch {
+    // 저장 불가 — 이번만
+  }
+}
+
 export class AirBandConnection {
   onHit: (e: HitEvent) => void = () => {};
   onMotion: (m: MotionEvent) => void = () => {};
   onAxis: (r: AxisResult) => void = () => {};
+  /** 전체 상태: 스틱이 하나라도 연결돼 있으면 'connected'. 스틱 수가 바뀔 때마다 다시 불린다 */
   onState: (s: ConnState, detail?: string) => void = () => {};
   onBattery: (b: BatteryInfo) => void = () => {};
 
-  private device: BluetoothDevice | null = null;
-  /** 사용자가 끊은 게 아니면 true → 연결이 끊기면 자동으로 다시 붙는다 */
-  private wantConnected = false;
-  private tx: BluetoothRemoteGATTCharacteristic | null = null;
-  private rx: BluetoothRemoteGATTCharacteristic | null = null;
+  private boards: Board[] = [];
   /** 폰 단독 모드일 때만 있음 (보드 대신 폰 센서) */
   private phone: PhoneStick | null = null;
-  /** GATT 쓰기는 한 번에 하나만 가능해서 줄 세워 보낸다 */
-  private writeChain: Promise<void> = Promise.resolve();
+
+  /** 연결된 스틱 목록 (손 순서) */
+  get sticks(): StickInfo[] {
+    return this.boards
+      // 두 보드 이름이 같아서(AirBand-R) 기기 id 끝 4글자를 붙여 구별한다
+      .map((b) => ({ hand: b.hand, name: `${b.device.name ?? DEVICE_NAME} · #${b.device.id.replace(/[^A-Za-z0-9]/g, '').slice(-4)}`, ready: b.ready }))
+      .sort((a, b) => a.hand - b.hand);
+  }
+  /** 실제로 데이터를 받는 스틱 수 (폰이면 1) */
+  get stickCount(): number {
+    return this.phone ? 1 : this.boards.filter((b) => b.ready).length;
+  }
 
   // [설명] 연결 절차 (await = 그 단계가 끝날 때까지 기다림)
   //   requestDevice()      : 브라우저가 기기 선택 창을 띄운다. 반드시 사용자 클릭 안에서 불러야 한다(보안 규칙).
@@ -138,50 +203,95 @@ export class AirBandConnection {
   //   getPrimaryService()  : 보드 안의 NUS 서비스 찾기
   //   getCharacteristic()  : 그 안의 TX 특성 찾기
   //   startNotifications() : "값 생기면 알려줘" 구독 → 보드의 bleuart.notifyEnabled()가 true가 된다
+  /** 스틱 연결. 이미 하나 있으면 두 번째 스틱(왼손)으로 추가한다 */
   async connect(): Promise<void> {
-    this.onState('connecting');
+    if (this.phone) this.stopPhone();
+    if (this.boards.length >= MAX_STICKS) throw new Error(`스틱은 ${MAX_STICKS}개까지 연결할 수 있습니다`);
+    this.emitState('connecting', this.boards.length ? '두 번째 스틱 고르는 중' : undefined);
+    let board: Board | null = null;
     try {
       const device = await navigator.bluetooth.requestDevice({
         // 이름은 스캔 응답에 들어 있음. 이름 또는 NUS 서비스 UUID 중 하나로 찾는다.
         filters: [{ name: DEVICE_NAME }, { services: [NUS_SERVICE] }],
         optionalServices: [NUS_SERVICE, 'battery_service'],
       });
-      this.device = device;
-      this.wantConnected = true;
-      device.addEventListener('gattserverdisconnected', this.handleDisconnect);
+      if (this.boards.some((b) => b.device.id === device.id)) {
+        throw new Error('이미 연결된 스틱이에요 — 목록에서 다른 AirBand를 고르세요 (두 번째 보드의 전원을 켜 두세요)');
+      }
+      const used = new Set(this.boards.map((b) => b.hand));
+      const saved = loadHands()[device.id];
+      const hand = saved !== undefined && !used.has(saved) ? saved : [0, 1].find((h) => !used.has(h))!;
+      board = this.makeBoard(device, hand);
+      this.boards.push(board);
+      saveHand(device.id, hand);
       // 첫 연결이 "GATT 실패"로 가끔 튕긴다(특히 Windows) → 몇 번 다시 시도
-      await this.withRetry(() => this.attach(device), 3);
+      await this.withRetry(board, () => this.attach(board!), 3);
     } catch (err) {
-      this.wantConnected = false;
-      this.cleanup();
-      this.onState('disconnected', friendlyError(err));
+      if (board) this.removeBoard(board);
+      this.emitState(this.boards.some((b) => b.ready) ? 'connected' : 'disconnected', friendlyError(err));
       throw err;
     }
   }
 
+  private makeBoard(device: BluetoothDevice, hand: number): Board {
+    const b: Board = {
+      device,
+      hand,
+      tx: null,
+      rx: null,
+      want: true,
+      ready: false,
+      writeChain: Promise.resolve(),
+      minOffset: Infinity,
+      onNotify: (ev) => this.handleNotify(b, ev),
+      onDisconnect: () => void this.handleDisconnect(b),
+    };
+    device.addEventListener('gattserverdisconnected', b.onDisconnect);
+    return b;
+  }
+
   /** 이미 고른 기기에 GATT 연결 → NUS 특성 찾기 → notify 구독 */
-  private async attach(device: BluetoothDevice): Promise<void> {
-    const server = await device.gatt!.connect();
+  private async attach(b: Board): Promise<void> {
+    const server = await b.device.gatt!.connect();
     const service = await server.getPrimaryService(NUS_SERVICE);
-    this.tx = await service.getCharacteristic(NUS_TX);
-    this.rx = await service.getCharacteristic(NUS_RX);
-    this.tx.addEventListener('characteristicvaluechanged', this.handleNotify);
-    await this.tx.startNotifications();
-    this.onState('connected', device.name ?? DEVICE_NAME);
+    b.tx = await service.getCharacteristic(NUS_TX);
+    b.rx = await service.getCharacteristic(NUS_RX);
+    b.tx.addEventListener('characteristicvaluechanged', b.onNotify);
+    await b.tx.startNotifications();
+    b.ready = true;
+    b.minOffset = Infinity; // 다시 붙으면 보드가 재부팅됐을 수도 있으니 시계 변환을 새로
+    this.emitState('connected');
     void this.readBattery(server);
   }
 
-  private async withRetry(fn: () => Promise<void>, tries: number): Promise<void> {
+  private async withRetry(b: Board, fn: () => Promise<void>, tries: number): Promise<void> {
     for (let i = 1; ; i++) {
       try {
         return await fn();
       } catch (err) {
-        if (i >= tries || !this.wantConnected) throw err;
-        this.device?.gatt?.disconnect();
-        this.onState('connecting', `다시 시도 ${i}/${tries - 1}`);
+        if (i >= tries || !b.want) throw err;
+        b.device.gatt?.disconnect();
+        this.emitState('connecting', `다시 시도 ${i}/${tries - 1}`);
         await new Promise((res) => setTimeout(res, 400 * i));
       }
     }
+  }
+
+  /** 상태 알림. connected면 detail에 스틱 이름 · 개수 */
+  private emitState(s: ConnState, detail?: string): void {
+    if (s === 'connected' && detail === undefined) {
+      const n = this.boards.filter((b) => b.ready).length;
+      detail = n >= 2 ? `스틱 ${n}개 (오른손 · 왼손)` : (this.boards.find((b) => b.ready)?.device.name ?? DEVICE_NAME);
+    }
+    this.onState(s, detail);
+  }
+
+  /** 오른손 ↔ 왼손 바꾸기 (스틱 두 개일 때) */
+  swapHands(): void {
+    if (this.boards.length === 1) this.boards[0].hand = 1 - this.boards[0].hand;
+    else for (const b of this.boards) b.hand = 1 - b.hand;
+    for (const b of this.boards) saveHand(b.device.id, b.hand);
+    this.emitState('connected');
   }
 
   /** 폰 단독 모드인지 */
@@ -195,7 +305,7 @@ export class AirBandConnection {
    */
   async connectPhone(): Promise<void> {
     if (this.phone) return;
-    if (this.device) this.disconnect();
+    if (this.boards.length) this.disconnect();
     const p = new PhoneStick();
     p.onHit = (e) => this.onHit(e);
     p.onMotion = (m) => this.onMotion(m);
@@ -222,29 +332,57 @@ export class AirBandConnection {
     this.phone = null;
   }
 
+  /** 전부 끊기 */
   disconnect(): void {
     if (this.phone) {
       this.stopPhone();
       this.onState('disconnected');
       return;
     }
-    this.wantConnected = false;
-    this.device?.gatt?.disconnect();
+    for (const b of [...this.boards]) {
+      b.want = false;
+      if (b.device.gatt?.connected) b.device.gatt.disconnect();
+      else this.removeBoard(b);
+    }
+    if (!this.boards.length) this.onState('disconnected');
   }
 
-  /** 보드에 한 글자 명령 보내기 (CMD 참고). 연결 전이면 아무것도 하지 않는다 */
+  /** 스틱 하나만 끊기 */
+  disconnectHand(hand: number): void {
+    const b = this.boards.find((x) => x.hand === hand);
+    if (!b) return;
+    b.want = false;
+    if (b.device.gatt?.connected) b.device.gatt.disconnect();
+    else {
+      this.removeBoard(b);
+      this.emitState(this.boards.some((x) => x.ready) ? 'connected' : 'disconnected');
+    }
+  }
+
+  /** 보드에 한 글자 명령 보내기 (CMD 참고). 연결된 스틱 모두에게. 연결 전이면 아무것도 하지 않는다 */
   send(cmd: string): Promise<void> {
     if (this.phone) {
       this.phone.command(cmd);
       return Promise.resolve();
     }
-    const rx = this.rx;
+    return Promise.all(this.boards.map((b) => this.write(b, cmd))).then(() => undefined);
+  }
+
+  /** 한 스틱에만 명령 보내기 */
+  sendTo(hand: number, cmd: string): Promise<void> {
+    if (this.phone) return this.send(cmd);
+    const b = this.boards.find((x) => x.hand === hand);
+    return b ? this.write(b, cmd) : Promise.resolve();
+  }
+
+  private write(b: Board, cmd: string): Promise<void> {
+    const rx = b.rx;
     if (!rx) return Promise.resolve();
     const data = new TextEncoder().encode(cmd);
-    this.writeChain = this.writeChain
+    b.writeChain = b.writeChain
       .then(() => rx.writeValueWithoutResponse(data))
       .catch((err) => console.warn('명령 전송 실패', cmd, err));
-    return this.writeChain;
+    return b.writeChain;
   }
 
   private async readBattery(server: BluetoothRemoteGATTServer): Promise<void> {
@@ -262,56 +400,63 @@ export class AirBandConnection {
   // 수신 경로: 시각 기록 → 파싱 → 콜백. 여기서 await 등 지연 요소를 넣지 않는다.
   // [설명] 보드가 notify를 보낼 때마다 브라우저가 이 함수를 부른다.
   //   performance.now()는 페이지가 열린 뒤 경과 시간(ms, 소수점까지)으로, 지연 측정용이다.
-  //   화살표 함수(= () =>)로 만든 이유: addEventListener/removeEventListener에 같은 함수를 넘기면서
-  //   this가 이 객체를 가리키게 하려고.
-  private handleNotify = (ev: Event): void => {
+  private handleNotify(b: Board, ev: Event): void {
     const receivedAt = performance.now();
     const ch = ev.target as BluetoothRemoteGATTCharacteristic;
-    if (!ch.value) return;
-    for (const hit of parsePackets(ch.value, receivedAt)) this.onHit(hit);
-    for (const m of parseMotions(ch.value, receivedAt)) this.onMotion(m);
     const dv = ch.value;
+    if (!dv) return;
+    for (const hit of parsePackets(dv, receivedAt)) {
+      // 보드 시계 → 페이지 시계 (보드마다 따로). 위 [설명] 참고
+      b.minOffset = Math.min(b.minOffset, receivedAt - hit.boardMs);
+      this.onHit({ ...hit, hand: b.hand, boardMs: hit.boardMs + b.minOffset });
+    }
+    for (const m of parseMotions(dv, receivedAt)) this.onMotion({ ...m, hand: b.hand });
     for (let off = 0; off + PACKET_SIZE <= dv.byteLength; off += PACKET_SIZE) {
       if (dv.getUint8(off) !== PKT_AXIS) continue;
       const v = (k: number) => dv.getInt16(off + 2 + k * 2, true) / 10000;
-      this.onAxis({ ok: dv.getUint8(off + 1) === 1, axis: [v(0), v(1), v(2)] });
+      this.onAxis({ ok: dv.getUint8(off + 1) === 1, axis: [v(0), v(1), v(2)], hand: b.hand });
     }
-  };
+  }
 
   // 끊김: 사용자가 끊은 게 아니면 같은 기기에 다시 붙는다 (선택 창 없이). 0.5초 · 1초 · 2초 · 3초 · 5초 간격으로 5번
-  private handleDisconnect = async (): Promise<void> => {
-    const device = this.device;
-    this.tx?.removeEventListener('characteristicvaluechanged', this.handleNotify);
-    this.tx = null;
-    this.rx = null;
-    if (!this.wantConnected || !device) {
-      this.cleanup();
-      this.onState('disconnected', this.wantConnected ? '연결이 끊어졌습니다' : undefined);
+  private async handleDisconnect(b: Board): Promise<void> {
+    b.tx?.removeEventListener('characteristicvaluechanged', b.onNotify);
+    b.tx = null;
+    b.rx = null;
+    b.ready = false;
+    const name = HAND_NAME[b.hand] ?? '스틱';
+    if (!b.want) {
+      this.removeBoard(b);
+      this.emitState(this.boards.some((x) => x.ready) ? 'connected' : 'disconnected');
       return;
     }
     const waits = [500, 1000, 2000, 3000, 5000];
-    for (let i = 0; i < waits.length && this.wantConnected; i++) {
-      this.onState('connecting', `연결이 끊겨 다시 붙는 중 ${i + 1}/${waits.length}`);
+    for (let i = 0; i < waits.length && b.want; i++) {
+      this.emitState('connecting', `${name} 스틱 연결이 끊겨 다시 붙는 중 ${i + 1}/${waits.length}`);
       await new Promise((res) => setTimeout(res, waits[i]));
-      if (!this.wantConnected) break;
+      if (!b.want) break;
       try {
-        await this.attach(device);
+        await this.attach(b);
         return;
       } catch {
         // 다음 시도
       }
     }
-    this.wantConnected = false;
-    this.cleanup();
-    this.onState('disconnected', '연결이 끊어졌습니다 — 보드 전원 · 거리를 확인하고 다시 연결하세요');
-  };
+    b.want = false;
+    this.removeBoard(b);
+    this.emitState(
+      this.boards.some((x) => x.ready) ? 'connected' : 'disconnected',
+      `${name} 스틱 연결이 끊어졌습니다 — 보드 전원 · 거리를 확인하고 다시 연결하세요`,
+    );
+  }
 
-  private cleanup(): void {
-    this.tx?.removeEventListener('characteristicvaluechanged', this.handleNotify);
-    this.device?.removeEventListener('gattserverdisconnected', this.handleDisconnect);
-    this.tx = null;
-    this.rx = null;
-    this.device = null;
+  private removeBoard(b: Board): void {
+    b.tx?.removeEventListener('characteristicvaluechanged', b.onNotify);
+    b.device.removeEventListener('gattserverdisconnected', b.onDisconnect);
+    b.tx = null;
+    b.rx = null;
+    b.ready = false;
+    this.boards = this.boards.filter((x) => x !== b);
   }
 }
 

@@ -64,6 +64,11 @@ export class DrumAudio {
     );
   }
 
+  /** 드럼 소리와 같은 출구(master 볼륨 → 스피커 · 영상 녹화). 리듬 게임의 내 음악 파일 재생용 */
+  get output(): AudioNode {
+    return this.master;
+  }
+
   /** 드럼 소리를 스피커 말고 다른 곳(예: 영상 녹화용 MediaStreamAudioDestinationNode)으로도 보낸다 */
   connectTap(node: AudioNode): void {
     this.master.connect(node);

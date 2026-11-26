@@ -145,7 +145,9 @@ function addLog(e: HitEvent, procMs: number, source: HitSource): void {
 //   onState   : 연결 상태 변화 (disconnected / connecting / connected)
 //   onBattery : 배터리 값 (1단계 펌웨어는 배터리 서비스가 없어 'none')
 conn.onHit = (e) => handleHit(e, 'sensor');
-conn.onMotion = (m) => motion.update(m);
+conn.onMotion = (m) => {
+  if ((m.hand ?? 0) === 0) motion.update(m); // 방향 화면은 오른손(첫) 스틱. 타격은 두 스틱 모두 소리 남
+};
 
 conn.onState = (state, detail) => {
   statusEl.dataset.state = state;

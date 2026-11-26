@@ -269,3 +269,17 @@ body.ab-app {
   .ab-stick-btn { padding: 7px 11px; font-size: 14px; }
   .ab-chips { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* 스틱 두 개: 손 목록 · 바꾸기 · 두 번째 스틱 연결 */
+.ab-hands { display: grid; gap: 6px; }
+.ab-hand { display: grid; grid-template-columns: auto auto 1fr auto; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: #161a25; border: 1px solid #262b3c; }
+.ab-hand small { color: var(--ab-dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab-hand .dot { width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; }
+.ab-hand .dot.on { background: #34d399; }
+.ab-mini { font: inherit; font-size: 12px; padding: 4px 9px; border-radius: 8px; border: 1px solid #343a52; background: #22273a; color: var(--ab-text, #e8ebf3); cursor: pointer; }
+.ab-mini:hover { background: #2c3350; }
+.ab-item.add { border-style: dashed; border-color: #3a4a7a; }
+.ab-item.add b { color: #93c5fd; }
+.ab-handchk { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin: 4px 0 8px; }
+.ab-handchk span { padding: 6px 12px; border-radius: 999px; background: #1b1f2c; border: 1px solid #2c3247; font-size: 13px; color: #aab2c5; }
+.ab-handchk span.ok { border-color: #34d399; color: #d1fae5; background: rgb(52 211 153 / 0.15); }

@@ -94,6 +94,9 @@ export class KitScene {
   /** 목표 조준 (센서 또는 포인터). null이면 쉬는 자세 */
   private aim: Aim | null = null;
   private aimZone = -1;
+  /** 왼손 스틱 조준 (스틱 두 개일 때) */
+  private aim2: Aim | null = null;
+  private aim2Zone = -1;
   /** 화면에 그려지는 스틱 끝 (목표를 부드럽게 따라감) */
   private tip = { x: 0, y: 0 };
   private tipReady = false;
@@ -129,13 +132,27 @@ export class KitScene {
   }
 
   /** 조준 방향 갱신. zone은 그 방향에서 치면 나올 드럼 (센서면 보드가 판정한 값) */
-  setAim(aim: Aim | null, zone = -1): void {
+  setAim(aim: Aim | null, zone = -1, hand = 0): void {
+    if (hand === 1) {
+      // 2D 화면은 왼손 스틱을 조준점(고리)으로만 그린다
+      this.aim2 = aim;
+      this.aim2Zone = aim ? zone : -1;
+      return;
+    }
     this.aim = aim;
     this.aimZone = aim ? zone : -1;
   }
 
-  /** 타격 효과. 스틱이 그 드럼을 겨누고 있지 않으면(버튼 · 키보드) 스틱이 잠깐 날아간다 */
-  hit(cls: number, velocity: number): void {
+  /** 스틱 수 (2D 화면은 왼손 조준점만 지운다) */
+  setStickCount(n: number): void {
+    if (n < 2) {
+      this.aim2 = null;
+      this.aim2Zone = -1;
+    }
+  }
+
+  /** 타격 효과. 스틱이 그 드럼을 겨누고 있지 않으면(버튼 · 키보드) 스틱이 잠깐 날아간다. hand는 2D에선 무시 */
+  hit(cls: number, velocity: number, _hand = 0): void {
     const now = performance.now();
     const strength = Math.max(0.1, Math.min(1, velocity / 127));
     const spot = this.nearestSpot(cls);
@@ -768,6 +785,16 @@ export class KitScene {
       ctx.beginPath();
       ctx.arc(this.tip.x, this.tip.y, Math.max(3, s * 0.7), 0, Math.PI * 2);
       ctx.fill();
+    }
+    // 왼손 스틱 조준점 (고리)
+    if (this.aim2) {
+      const x = Math.max(8, Math.min(this.w - 8, this.X(this.aim2.h)));
+      const y = Math.max(8, Math.min(this.h - 8, this.Y(this.aim2.e)));
+      ctx.strokeStyle = `hsla(${this.aim2Zone >= 0 ? this.hueOf(this.aim2Zone) : 40}, 90%, 65%, 0.95)`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(x, y, Math.max(6, s * 1.2), 0, Math.PI * 2);
+      ctx.stroke();
     }
   }
 

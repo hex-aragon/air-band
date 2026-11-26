@@ -6,8 +6,9 @@
 //   유튜브 영상 ─ (소리를 읽을 수 없음) ─ 사용자가 박마다 탭 ─ fitTaps() ─▶ 박자 격자 ─▶ templateChart()
 //                                                                                       박자에 맞춘 기본 록 패턴
 //
-// [설명] 스틱은 한 개라서 같은 순간에 하이햇과 스네어를 같이 칠 수 없다.
+// [설명] 스틱이 한 개면 같은 순간에 하이햇과 스네어를 같이 칠 수 없다.
 //   그래서 한 칸(16분 · 8분 · 4분음표)에 스틱 노트는 하나만 둔다 (크래시 > 탐 > 스네어 > 하이햇). 킥은 발(버튼)이라 따로.
+//   스틱이 두 개 연결돼 있으면(hands 2) 한 칸에 심벌 하나 + 북 하나까지 둔다.
 //
 // [설명] 유튜브 소리는 다른 사이트(유튜브) 안에서 재생돼서 브라우저 보안 규칙상 파형을 읽을 수 없다.
 //   그래서 유튜브는 "박자만" 맞추고, 노트는 박자 격자 위의 패턴으로 만든다 (곡의 실제 드럼과 같지는 않다).
@@ -177,9 +178,10 @@ const PHRASE_BARS = 8;
 
 /**
  * 박자 격자 위에 기본 록 패턴을 깐다. endMs(노래 끝)까지.
- * 스틱 노트는 한 칸에 하나: 크래시 > 탐 > 스네어 > 하이햇
+ * 스틱 하나(hands 1): 한 칸에 스틱 노트 하나 — 크래시 > 탐 > 스네어 > 하이햇
+ * 스틱 둘(hands 2): 심벌 손(크래시 > 하이햇) + 북 손(탐 > 스네어)을 같이 → 실제 드럼처럼 하이햇과 스네어를 동시에
  */
-export function templateChart(grid: BeatGrid, level: Level, endMs: number): Chart {
+export function templateChart(grid: BeatGrid, level: Level, endMs: number, hands: 1 | 2 = 1): Chart {
   const { beatMs, firstBeatMs } = grid;
   const stepMs = beatMs / 4;
   const barMs = beatMs * 4;
@@ -194,6 +196,13 @@ export function templateChart(grid: BeatGrid, level: Level, endMs: number): Char
     for (let s = 0; s < 16; s++) {
       const time = firstBeatMs + (b * 16 + s) * stepMs;
       if (bar.kick?.[s] === 'x') notes.push({ lane: KICK, time });
+      if (hands === 2) {
+        const cym = (['crash', 'hihat'] as const).find((d) => bar[d]?.[s] === 'x');
+        const drum = (['tom', 'snare'] as const).find((d) => bar[d]?.[s] === 'x');
+        if (cym) notes.push({ lane: LANE_OF[cym], time });
+        if (drum) notes.push({ lane: LANE_OF[drum], time });
+        continue;
+      }
       const stick = (['crash', 'tom', 'snare', 'hihat'] as const).find((d) => bar[d]?.[s] === 'x');
       if (stick) notes.push({ lane: LANE_OF[stick], time });
     }
@@ -421,7 +430,7 @@ export function refindBeats(a: Analysis, factor: number): void {
  *   스네어는 2 · 4박에 더 잘 나오게, 엇박은 덜 나오게 보정한다(대부분의 대중음악 드럼 규칙).
  *   마디 세기가 앞 마디들보다 확 커지면(후렴 시작) 첫 박을 크래시로, 그 앞 마디 뒷부분은 탐(필인)으로.
  */
-export function onsetChart(a: Analysis, level: Level): Chart {
+export function onsetChart(a: Analysis, level: Level, hands: 1 | 2 = 1): Chart {
   const beats = a.beats;
   if (beats.length < 8) return finishChart([], beats, 500);
   const beatMs = (beats[beats.length - 1] - beats[0]) / (beats.length - 1);
@@ -467,7 +476,10 @@ export function onsetChart(a: Analysis, level: Level): Chart {
     if (c.l >= kickThr && (level > 2 || c.s === 0)) notes.push({ lane: KICK, time: c.t });
     if (stickScore(c) >= stickThr) {
       stickAt.set(i, notes.length);
-      notes.push({ lane: level === 1 || isSnare(c) ? SNARE : HIHAT, time: c.t });
+      const snare = level === 1 || isSnare(c);
+      notes.push({ lane: snare ? SNARE : HIHAT, time: c.t });
+      // 스틱 둘: 스네어 칸에 하이햇도 뚜렷하면 같이 (보통 이상, 다른 손으로)
+      if (hands === 2 && snare && level >= 3 && hatScore(c) >= stickThr * 0.9) notes.push({ lane: HIHAT, time: c.t });
     }
   });
 

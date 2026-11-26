@@ -51,6 +51,20 @@ interface Popup {
   hue: number;
 }
 
+interface StickState {
+  group: THREE.Group;
+  pivot: THREE.Vector3;
+  aim: Aim | null;
+  aimZone: number;
+  /** 화면에 보이는 스틱 방향 (부드럽게 따라감): 피벗에서 본 각도 · 길이 */
+  cur: { yaw: number; pitch: number; len: number };
+  snap: { piece: Piece; until: number } | null;
+  hitAt: number;
+  hitStrength: number;
+  /** 보이는지 (왼손은 스틱 두 개일 때만) */
+  on: boolean;
+}
+
 export class Kit3D {
   showZones = false;
   showNames = true;
@@ -67,15 +81,19 @@ export class Kit3D {
   private w = 1;
   private h = 1;
   private pieces: Piece[] = [];
-  private stick = new THREE.Group();
-  private pivot = new THREE.Vector3(0.16, 0.98, -0.1); // 오른손 (스틱 쥔 곳)
-  private aim: Aim | null = null;
-  private aimZone = -1;
-  /** 화면에 보이는 스틱 방향 (부드럽게 따라감): 피벗에서 본 각도 · 길이 */
-  private cur = { yaw: 0, pitch: -30 * DEG, len: 0.62 };
-  private snap: { piece: Piece; until: number } | null = null;
-  private stickHitAt = -Infinity;
-  private stickHitStrength = 0;
+  private pivot = new THREE.Vector3(0.16, 0.98, -0.1); // 오른손 (스틱 쥔 곳). 드럼 배치 각도의 기준
+  /** 스틱 두 개: [0] 오른손 · [1] 왼손 (왼손은 스틱이 두 개 연결됐을 때만 보임) */
+  private sticks: StickState[] = [0, 1].map((hand) => ({
+    group: new THREE.Group(),
+    pivot: hand === 0 ? this.pivot : new THREE.Vector3(-0.16, 0.98, -0.1),
+    aim: null,
+    aimZone: -1,
+    cur: { yaw: 0, pitch: -30 * DEG, len: 0.62 },
+    snap: null,
+    hitAt: -Infinity,
+    hitStrength: 0,
+    on: hand === 0,
+  }));
   private sparks: Spark[] = [];
   private sparkPoints: THREE.Points;
   private popups: Popup[] = [];
@@ -123,15 +141,28 @@ export class Kit3D {
   // -------------------------------------------------------------------------
   // 공개 API (kit/scene.ts와 같음)
   // -------------------------------------------------------------------------
-  setAim(aim: Aim | null, zone = -1): void {
-    this.aim = aim;
-    this.aimZone = aim ? zone : -1;
+  /** 스틱 방향. hand 1(왼손)을 받으면 왼손 스틱이 나타난다 */
+  setAim(aim: Aim | null, zone = -1, hand = 0): void {
+    const st = this.sticks[hand] ?? this.sticks[0];
+    st.aim = aim;
+    st.aimZone = aim ? zone : -1;
+    if (hand === 1 && aim) st.on = true;
   }
 
-  hit(cls: number, velocity: number): void {
+  /** 화면에 보일 스틱 수 (1 또는 2) */
+  setStickCount(n: number): void {
+    this.sticks[1].on = n >= 2;
+    if (n < 2) {
+      this.sticks[1].aim = null;
+      this.sticks[1].aimZone = -1;
+    }
+  }
+
+  hit(cls: number, velocity: number, hand = 0): void {
     const now = performance.now();
     const strength = Math.max(0.1, Math.min(1, velocity / 127));
-    const piece = this.nearestPiece(cls);
+    const st = this.sticks[hand]?.on ? this.sticks[hand] : this.sticks[0];
+    const piece = this.nearestPiece(cls, st);
     if (!piece) return;
     piece.hitAt = now;
     piece.strength = strength;
@@ -139,9 +170,9 @@ export class Kit3D {
       this.shakeUntil = now + 160;
       this.shakeAmp = 0.004 + 0.01 * strength;
     } else {
-      if (this.aimZone !== cls) this.snap = { piece, until: now + 180 };
-      this.stickHitAt = now;
-      this.stickHitStrength = strength;
+      if (st.aimZone !== cls) st.snap = { piece, until: now + 180 };
+      st.hitAt = now;
+      st.hitStrength = strength;
     }
     const hue = this.hueOf(cls);
     const n = Math.round(10 + 22 * strength);
@@ -414,9 +445,12 @@ export class Kit3D {
     tip.position.y = L + 0.004;
     const grip = mesh(new THREE.CylinderGeometry(0.0095, 0.0095, 0.12, 16), new THREE.MeshStandardMaterial({ color: 0x1c1c1f, roughness: 0.9 }));
     grip.position.y = 0.04;
-    this.stick.add(shaft, tip, grip);
-    this.stick.position.copy(this.pivot);
-    this.scene.add(this.stick);
+    for (const st of this.sticks) {
+      st.group.add(shaft.clone(), tip.clone(), grip.clone());
+      st.group.position.copy(st.pivot);
+      st.group.visible = st.on;
+      this.scene.add(st.group);
+    }
   }
 
   private buildSparks(): THREE.Points {
@@ -478,10 +512,10 @@ export class Kit3D {
     return dsum / wsum;
   }
 
-  private nearestPiece(cls: number): Piece | undefined {
+  private nearestPiece(cls: number, st: StickState = this.sticks[0]): Piece | undefined {
     const ps = this.pieces.filter((p) => p.cls === cls);
     if (ps.length <= 1) return ps[0];
-    const v = this.visualFromAngles(this.aim ?? { h: 0, e: 0 });
+    const v = this.visualFromAngles(st.aim ?? { h: 0, e: 0 });
     let best = ps[0];
     let bd = Infinity;
     for (const p of ps) {
@@ -529,6 +563,8 @@ export class Kit3D {
   }
 
   private frame = (): void => {
+    // 숨겨져 있으면(리듬 게임 "줄" 화면 등) 그리지 않는다 — 배터리 · 다른 작업(음악 분석) 속도
+    if (this.canvas.hidden || document.hidden) return;
     const now = performance.now();
     if (this.w < 2) this.resize();
 
@@ -538,7 +574,7 @@ export class Kit3D {
     this.camera.lookAt(this.camLook);
 
     this.animatePieces(now);
-    this.updateStick(now);
+    for (const st of this.sticks) this.updateStick(st, now);
     this.updateSparks(now);
     this.renderer.render(this.scene, this.camera);
     this.drawOverlay(now);
@@ -567,30 +603,40 @@ export class Kit3D {
     }
   }
 
-  private updateStick(now: number): void {
-    let target: { yaw: number; pitch: number; len: number };
-    if (this.snap && now < this.snap.until) {
-      const d = this.snap.piece.head.clone().sub(this.pivot);
-      target = { yaw: Math.atan2(-d.x, -d.z), pitch: Math.atan2(d.y, Math.hypot(d.x, d.z)), len: d.length() };
+  /**
+   * 스틱 하나 움직이기. 겨눈 방향은 늘 오른손 피벗 기준 각도라서, 먼저 "스틱 끝이 닿을 점"을 구하고
+   * 그 점을 각 스틱의 피벗(오른손 · 왼손)에서 겨눈다 → 두 스틱이 같은 드럼을 각자 손에서 친다.
+   */
+  private updateStick(st: StickState, now: number): void {
+    st.group.visible = st.on;
+    if (!st.on) return;
+    let point: THREE.Vector3;
+    if (st.snap && now < st.snap.until) {
+      point = st.snap.piece.head.clone();
     } else {
-      this.snap = null;
-      const v = this.aim ? this.visualFromAngles(this.aim) : this.restPose(now);
-      target = { ...v, len: this.reachAt(v.yaw, v.pitch) };
+      st.snap = null;
+      // 왼손 스틱은 쉴 때 조금 다른 박자로 까딱 (두 스틱이 똑같이 움직이지 않게)
+      const v = st.aim ? this.visualFromAngles(st.aim) : this.restPose(st === this.sticks[0] ? now : now + 650);
+      const len = this.reachAt(v.yaw, v.pitch);
+      point = this.pivot.clone().add(new THREE.Vector3(-Math.sin(v.yaw) * Math.cos(v.pitch), Math.sin(v.pitch), -Math.cos(v.yaw) * Math.cos(v.pitch)).multiplyScalar(len));
     }
+    const d = point.sub(st.pivot);
+    const target = { yaw: Math.atan2(-d.x, -d.z), pitch: Math.atan2(d.y, Math.hypot(d.x, d.z)), len: d.length() };
+    const cur = st.cur;
     const f = 0.45;
-    this.cur.yaw += (target.yaw - this.cur.yaw) * f;
-    this.cur.pitch += (target.pitch - this.cur.pitch) * f;
-    this.cur.len += (target.len - this.cur.len) * f;
+    cur.yaw += (target.yaw - cur.yaw) * f;
+    cur.pitch += (target.pitch - cur.pitch) * f;
+    cur.len += (target.len - cur.len) * f;
     // 친 순간: 스틱 끝이 살짝 튕겨 오름
-    const ht = (now - this.stickHitAt) / 1000;
-    const kick = ht >= 0 && ht < 0.3 ? 0.12 * this.stickHitStrength * Math.sin((ht / 0.3) * Math.PI) : 0;
-    const dir = new THREE.Vector3(-Math.sin(this.cur.yaw) * Math.cos(this.cur.pitch + kick), Math.sin(this.cur.pitch + kick), -Math.cos(this.cur.yaw) * Math.cos(this.cur.pitch + kick));
-    this.stick.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+    const ht = (now - st.hitAt) / 1000;
+    const kick = ht >= 0 && ht < 0.3 ? 0.12 * st.hitStrength * Math.sin((ht / 0.3) * Math.PI) : 0;
+    const dir = new THREE.Vector3(-Math.sin(cur.yaw) * Math.cos(cur.pitch + kick), Math.sin(cur.pitch + kick), -Math.cos(cur.yaw) * Math.cos(cur.pitch + kick));
+    st.group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
     // 끝이 드럼에 닿도록 스틱 길이를 조금 늘이고(최대 1.5배), 그래도 모자라면 손을 앞으로
     const L = 0.43;
-    const k = Math.max(0.85, Math.min(1.5, this.cur.len / L));
-    this.stick.scale.set(1, k, 1);
-    this.stick.position.copy(this.pivot).addScaledVector(dir, Math.max(0, this.cur.len - L * k));
+    const k = Math.max(0.85, Math.min(1.5, cur.len / L));
+    st.group.scale.set(1, k, 1);
+    st.group.position.copy(st.pivot).addScaledVector(dir, Math.max(0, cur.len - L * k));
   }
 
   /** 아무것도 안 할 때: 스네어 위에서 천천히 까딱 */
@@ -679,7 +725,7 @@ export class Kit3D {
         at = both.reduce((v, q) => v.add(q.labelAt), new THREE.Vector3()).multiplyScalar(1 / both.length);
       }
       const s = this.toScreen(at);
-      const aimed = this.aimZone === p.cls;
+      const aimed = this.sticks.some((st) => st.on && st.aimZone === p.cls);
       const hue = this.hueOf(p.cls);
       const big = Math.max(12, Math.min(17, this.w / 60));
       c.font = `800 ${big}px system-ui, "Noto Sans KR", sans-serif`;

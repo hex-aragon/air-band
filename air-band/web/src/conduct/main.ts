@@ -156,6 +156,7 @@ function showJudge(text: string, color: string): void {
 // 센서
 // ---------------------------------------------------------------------------
 conn.onHit = (e: HitEvent) => {
+  if (e.hand !== 0) return; // 지휘봉은 하나 — 스틱이 두 개 연결돼 있으면 첫(오른손) 스틱만
   if (e.mode !== 1) {
     // 지휘 모드를 모르는 예전 펌웨어 — 타격이 온다
     if (!warnedDrum) {
@@ -169,6 +170,7 @@ conn.onHit = (e: HitEvent) => {
 };
 
 conn.onMotion = (m: MotionEvent) => {
+  if ((m.hand ?? 0) !== 0) return;
   aim = { h: m.headingDeg, e: m.elevationDeg };
   aimAt = m.receivedAt;
   motionLog.push({ t: m.receivedAt, h: m.headingDeg, e: m.elevationDeg });

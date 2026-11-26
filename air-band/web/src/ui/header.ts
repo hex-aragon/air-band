@@ -13,7 +13,7 @@
 //   2) 페이지가 conn.onState 등을 다 정한 뒤 attachStick(conn, {...}) — 그 콜백들을 감싸서 메뉴 · 안내도 같이 갱신한다.
 
 import './header.css';
-import { CMD, webBluetoothSupport, type AirBandConnection, type ConnState } from '../ble';
+import { CMD, HAND_NAME, MAX_STICKS, webBluetoothSupport, type AirBandConnection, type ConnState } from '../ble';
 import { ZONE_PRESETS, getZoneWidth, setZoneWidth, type ZoneWidth } from '../motion';
 import { DRUM_INFO } from '../drums';
 
@@ -117,11 +117,14 @@ let state: ConnState = 'disconnected';
 let detail = '';
 const noun = () => (opts.kind === 'baton' ? '지휘봉' : '스틱');
 
+/** 지금 연결된 스틱 수 (보드 기준. 폰이면 1) */
+const stickN = () => conn?.stickCount ?? 0;
+
 function renderStickBtn(s: ConnState): void {
   stickBtn.dataset.state = s;
   stickBtn.innerHTML =
     s === 'connected'
-      ? `<i class="dot"></i>${noun()} 연결됨 <span class="car">▾</span>`
+      ? `<i class="dot"></i>${stickN() >= 2 ? `${noun()} ${stickN()}개` : noun()} 연결됨 <span class="car">▾</span>`
       : s === 'connecting'
         ? `<i class="dot"></i>연결 중…`
         : `<i class="dot"></i>${noun()} 연결`;
@@ -136,6 +139,7 @@ function togglePop(force?: boolean): void {
   pop.innerHTML = '';
   if (state === 'connected') {
     pop.append(el('div', 'ab-pop-title', `✅ ${detail || noun() + ' 연결됨'}`));
+    if (conn && !conn.isPhone && opts.kind === 'stick') pop.append(handList());
     const cal = el('button', 'ab-item', `<b>🎯 ${noun()} 맞추기</b><small>방향이 안 맞을 때 · 축 · 정면 다시</small>`);
     cal.addEventListener('click', () => {
       pop.hidden = true;
@@ -170,6 +174,41 @@ function togglePop(force?: boolean): void {
   pop.hidden = false;
 }
 
+/** 스틱 목록 (오른손 · 왼손) + 바꾸기 + 두 번째 스틱 연결 */
+function handList(): HTMLElement {
+  const box = el('div', 'ab-hands');
+  const list = conn!.sticks;
+  for (const s of list) {
+    const row = el('div', 'ab-hand', `<i class="dot ${s.ready ? 'on' : ''}"></i><b>${s.hand === 0 ? '🫱' : '🫲'} ${HAND_NAME[s.hand]}</b><small>${s.name}${s.ready ? '' : ' · 다시 붙는 중'}</small>`);
+    const off = el('button', 'ab-mini', '끊기') as HTMLButtonElement;
+    off.title = `${HAND_NAME[s.hand]} 스틱만 끊기`;
+    off.addEventListener('click', () => {
+      pop.hidden = true;
+      conn?.disconnectHand(s.hand);
+    });
+    row.append(off);
+    box.append(row);
+  }
+  if (list.length) {
+    const swap = el('button', 'ab-item', `<b>⇄ 왼손 · 오른손 바꾸기</b><small>${list.length >= 2 ? '친 손과 화면의 손이 반대일 때' : '이 스틱을 왼손으로 쓸 때'}</small>`);
+    swap.addEventListener('click', () => {
+      conn?.swapHands();
+      togglePop(true);
+    });
+    box.append(swap);
+  }
+  if (list.length < MAX_STICKS) {
+    const add = el('button', 'ab-item add', `<b>➕ 두 번째 스틱 연결 (${HAND_NAME[list.length ? 1 - list[0].hand : 0]})</b><small>두 번째 보드 전원을 켜고, 목록에서 아직 연결 안 된 AirBand를 고르세요</small>`) as HTMLButtonElement;
+    add.disabled = !webBluetoothSupport().ok;
+    add.addEventListener('click', () => {
+      pop.hidden = true;
+      conn?.connect().catch((err) => console.warn('두 번째 스틱 연결 실패', err));
+    });
+    box.append(add);
+  }
+  return box;
+}
+
 function zoneControl(): HTMLElement {
   const box = el('div', 'ab-zone', `<b>↔ 드럼 간격</b><small>스틱을 크게 휘두르면 넓게</small>`);
   const seg = el('div', 'ab-seg');
@@ -198,13 +237,30 @@ export function attachStick(c: AirBandConnection, o: StickOpts = {}): void {
   conn = c;
   opts = { kind: 'stick', zones: true, autoWizard: true, ...o };
   const pageState = c.onState;
+  let lastCount = 0;
   c.onState = (s, d) => {
+    // 스틱 하나가 다시 붙는 중이어도 다른 스틱이 살아 있으면 연결된 것으로 본다 (페이지에도 그렇게 알림)
+    if (s === 'connecting' && c.stickCount > 0) {
+      if (d) toast(d);
+      s = 'connected';
+      d = undefined;
+    }
     pageState(s, d);
+    const grew = s === 'connected' && c.stickCount > lastCount && lastCount > 0;
+    lastCount = s === 'connected' ? c.stickCount : 0;
     state = s;
-    detail = s === 'connected' ? `연결됨 · ${d ?? ''}` : '';
+    if (s === 'connected' && d) detail = `연결됨 · ${d}`;
+    else if (s !== 'connected') detail = '';
     renderStickBtn(s);
+    if (!pop.hidden && s !== 'connecting') togglePop(true);
     if (s === 'connected') {
+      if (d && c.stickCount > 0 && /끊어졌/.test(d)) toast(d);
       if (opts.zones) void c.send(String(getZoneWidth()));
+      if (grew) {
+        toast(`✅ ${noun()} ${c.stickCount}개 연결됨 — 두 ${noun()}을 같이 맞춰요`);
+        if (opts.autoWizard) openWizard(1);
+        return;
+      }
       let shown = false;
       try {
         shown = sessionStorage.getItem('airband.wizardShown') === '1';
@@ -221,17 +277,17 @@ export function attachStick(c: AirBandConnection, o: StickOpts = {}): void {
   const pageAxis = c.onAxis;
   c.onAxis = (r) => {
     pageAxis(r);
-    wizardAxis(r.ok);
+    wizardAxis(r.ok, r.hand);
   };
   const pageMotion = c.onMotion;
   c.onMotion = (m) => {
     pageMotion(m);
-    wizardAim(m.zone);
+    wizardAim(m.zone, m.hand ?? 0);
   };
   const pageHit = c.onHit;
   c.onHit = (e) => {
     pageHit(e);
-    wizardHit(e.cls);
+    wizardHit(e.cls, e.hand);
   };
 }
 
@@ -253,8 +309,12 @@ let dlg: HTMLDivElement | null = null;
 let step = 1;
 let timer: ReturnType<typeof setInterval> | null = null;
 let waitingAxis = false;
+/** 축 맞추기 결과를 받은 스틱 (스틱 두 개면 둘 다 받아야 다음으로) */
+const axisDone = new Map<number, boolean>();
 let aimCls = -1;
+const aimByHand = [-1, -1];
 const triedCls = new Set<number>();
+const triedHands = new Set<number>();
 
 function closeWizard(): void {
   if (timer) clearInterval(timer);
@@ -268,6 +328,7 @@ function openWizard(s: number): void {
   closeWizard();
   step = s;
   triedCls.clear();
+  triedHands.clear();
   dlg = el('div', 'ab-wiz-back') as HTMLDivElement;
   dlg.addEventListener('pointerdown', (ev) => {
     if (ev.target === dlg) closeWizard();
@@ -279,6 +340,7 @@ function openWizard(s: number): void {
 function renderWizard(extra?: { count?: number; result?: 'ok' | 'fail' }): void {
   if (!dlg) return;
   const n = noun();
+  const two = stickN() >= 2;
   const steps = opts.kind === 'baton' ? 2 : 3;
   const dots = Array.from({ length: steps }, (_, i) => `<i class="${i + 1 === step ? 'on' : i + 1 < step ? 'done' : ''}"></i>`).join('');
   let body = '';
@@ -287,13 +349,13 @@ function renderWizard(extra?: { count?: number; result?: 'ok' | 'fail' }): void 
     body = `
       <div class="ab-ill ab-ill-up"><div class="stick"></div><div class="arrow">⬆</div></div>
       <h3>① ${n} 축 맞추기 <small>처음 한 번만</small></h3>
-      <p>${n} 끝이 <b>천장</b>을 향하게 똑바로 세우고 <b>가만히</b> 드세요.<br />센서를 어떻게 붙였든 이걸로 ${n} 방향을 알아냅니다.</p>`;
+      <p>${two ? `<b>두 ${n} 모두</b> ` : `${n} `}끝이 <b>천장</b>을 향하게 똑바로 세우고 <b>가만히</b> 드세요.<br />센서를 어떻게 붙였든 이걸로 ${n} 방향을 알아냅니다.</p>`;
     actions = `<button class="ghost" data-act="skip">이미 했어요 → 다음</button><button class="primary" data-act="axis">시작 (3초)</button>`;
   } else if (step === 2) {
     body = `
       <div class="ab-ill ab-ill-front"><div class="screen">💻</div><div class="stick"></div></div>
       <h3>② 정면 맞추기</h3>
-      <p>${n}을 <b>화면(노트북) 쪽</b>으로 겨누고 가만히 드세요.<br />${opts.kind === 'baton' ? '그 방향이 오케스트라 가운데가 됩니다.' : '그 방향이 <b>스네어</b>(정면 북)가 됩니다.'}</p>`;
+      <p>${two ? `<b>두 ${n} 모두</b> ` : `${n}을 `}<b>화면(노트북) 쪽</b>으로 겨누고 가만히 드세요.<br />${opts.kind === 'baton' ? '그 방향이 오케스트라 가운데가 됩니다.' : '그 방향이 <b>스네어</b>(정면 북)가 됩니다.'}</p>`;
     actions = `<button class="ghost" data-act="back">이전</button><button class="primary" data-act="center">시작 (2초)</button>`;
   } else {
     const order = [2, 0, 3, 4];
@@ -303,9 +365,15 @@ function renderWizard(extra?: { count?: number; result?: 'ok' | 'fail' }): void 
         return `<div class="ab-chip ${aimCls === cls ? 'aim' : ''} ${triedCls.has(cls) ? 'ok' : ''}" style="--h:${(200 + cls * 70) % 360}"><b>${i.name}</b><small>${i.where}</small></div>`;
       })
       .join('');
+    const hands = two
+      ? `<div class="ab-handchk">${[0, 1]
+          .map((h) => `<span class="${triedHands.has(h) ? 'ok' : ''}">${h === 0 ? '🫱' : '🫲'} ${HAND_NAME[h]} ${triedHands.has(h) ? '✓' : '— 쳐 보세요'}${aimByHand[h] >= 0 ? ` · ${DRUM_INFO[aimByHand[h]].name}` : ''}</span>`)
+          .join('')}</div><p class="ab-small">오른손 스틱으로 쳤는데 "왼손"에 ✓가 생기면 → <button class="ab-mini" data-act="swap">⇄ 바꾸기</button></p>`
+      : '';
     body = `
       <h3>③ 쳐 보기</h3>
       <p>방향마다 한 번씩 쳐 보세요. 지금 겨눈 곳이 밝게, 친 드럼에 ✓가 생깁니다.</p>
+      ${hands}
       <div class="ab-chips">${chips}</div>
       <p class="ab-small">킥(큰북)은 보드 버튼 2 또는 스페이스 · 옆 드럼이 너무 쉽게/어렵게 바뀌면 간격을 바꾸세요</p>`;
     actions = `<button class="primary" data-act="done">완료</button>`;
@@ -323,11 +391,17 @@ function renderWizard(extra?: { count?: number; result?: 'ok' | 'fail' }): void 
 
 function act(a: string): void {
   if (a === 'close' || a === 'done') return closeWizard();
+  if (a === 'swap') {
+    conn?.swapHands();
+    triedHands.clear();
+    return renderWizard();
+  }
   if (a === 'skip') return go(2);
   if (a === 'back') return go(1);
   if (a === 'axis') {
     countdown(3, () => {
       waitingAxis = true;
+      axisDone.clear();
       void conn?.send(CMD.axis);
       // 보드가 답을 안 주면(예전 펌웨어) 2초 뒤 그냥 다음으로
       setTimeout(() => {
@@ -363,22 +437,31 @@ function countdown(sec: number, done: () => void): void {
   }, 1000);
 }
 
-function wizardAxis(ok: boolean): void {
+/** 축 맞추기 결과. 스틱 두 개면 둘 다 올 때까지 기다린다 (hand가 없으면 = 폰 · 시간 초과 → 바로) */
+function wizardAxis(ok: boolean, hand?: number): void {
   if (!dlg || !waitingAxis) return;
+  if (hand !== undefined) {
+    axisDone.set(hand, ok);
+    if (axisDone.size < stickN()) return;
+    ok = [...axisDone.values()].every(Boolean);
+  }
   waitingAxis = false;
   renderWizard({ result: ok ? 'ok' : 'fail' });
   if (ok) setTimeout(() => go(2), 700);
 }
 
-function wizardAim(cls: number): void {
-  if (!dlg || step !== 3 || cls === aimCls) return;
-  aimCls = cls;
-  renderWizard();
+function wizardAim(cls: number, hand: number): void {
+  if (!dlg || step !== 3) return;
+  const changed = aimByHand[hand] !== cls || (hand === 0 && aimCls !== cls);
+  aimByHand[hand] = cls;
+  if (hand === 0 || stickN() < 2) aimCls = cls;
+  if (changed) renderWizard();
 }
 
-function wizardHit(cls: number): void {
+function wizardHit(cls: number, hand: number): void {
   if (!dlg || step !== 3) return;
   triedCls.add(cls);
+  triedHands.add(hand);
   renderWizard();
 }
 
