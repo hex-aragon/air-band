@@ -48,6 +48,7 @@
 #include <bluefruit.h>
 #include <Wire.h>
 #include "orientation.h"
+#include "axislearn.h"
 #include "ictus.h"
 #include <InternalFileSystem.h>
 
@@ -238,6 +239,7 @@ static const uint8_t MODE_CONDUCT    = 1;     // 지휘: 패킷 class 0 = 박, v
 static const uint8_t HIT_QUEUE_LEN   = 8;     // 전송 대기 큐 길이 (가득 차면 가장 새 이벤트를 버림)
 static const uint8_t PKT_MOTION      = 0x80;  // 모션 패킷 표시 (타격 패킷의 0번 바이트 hand는 0/1)
 static const uint8_t PKT_AXIS        = 0x81;  // 축 맞추기 결과 [1] 1=성공 0=실패 [2..7] 축 x,y,z ×10000 (int16)
+static const uint8_t PKT_LEARN       = 0x83;  // 휘둘러서 축 찾기 진행 (명령 w) [1] 모은 타격 수 [2] 필요한 수 [3] 상태 0=진행 1=성공 2=실패 [4] 실패 이유
 static const uint8_t PKT_INFO        = 0x82;  // 기기 정보 (명령 i · L · R의 답) [1] hand 0/1 [2] 정보 형식 버전 1 [3] mode
 
 // ============================================================================
@@ -325,7 +327,10 @@ static airband::ZoneConfig ZONES = { ZONE_LEFT_DEG, ZONE_RIGHT_DEG, ZONE_UP_DEG 
 static Vec3         g_stickAxis = STICK_AXIS; // 지금 쓰는 스틱 끝 축 (플래시에 저장된 값이 있으면 그것)
 static const char*  AXIS_FILE = "/airband_axis.bin";
 static const char*  HAND_FILE = "/airband_hand.bin";
-static bool         g_axisSaved = false;     // 플래시에 축 맞추기 값이 있는지 (웹이 축 맞추기 단계를 건너뛸지 판단)
+static bool         g_axisSaved = false;
+static airband::AxisLearner g_learn;          // 명령 w: 드럼 치듯 휘둘러서 축 찾기 (axislearn.h)
+static uint32_t     g_learnUntilMs = 0;       // 이 시각까지 못 끝내면 실패
+static uint32_t     g_axisArmUntilMs = 0;     // 명령 a: 이 시각까지 가만히 있는 순간을 기다림 (0 = 안 기다림)     // 플래시에 축 맞추기 값이 있는지 (웹이 축 맞추기 단계를 건너뛸지 판단)
 static uint8_t      g_hand = HAND_RIGHT;      // 플래시에 저장된 손 (setup에서 읽음)
 static uint32_t     g_rebootAtMs = 0;         // 0이 아니면 이 시각에 다시 켬 (손 바꾼 뒤 BLE 이름 적용)
 static bool         g_orientReady = false;   // 부팅 보정을 마치고 방향 추정을 시작했는지
@@ -798,7 +803,10 @@ static void saveStickAxis() {
 // [설명] 축 맞추기: 스틱 끝을 천장으로 세우고 가만히 있으면 가속도계에는 중력의 반작용(+1g)이
 //   "센서 기준 위쪽" = 스틱 끝 방향으로 읽힌다. 그래서 직전 0.2초 가속도 평균을 정규화하면 그게 스틱 축이다.
 //   센서를 비스듬히 붙여도 맞는다. 0.2초 동안 흔들렸거나 1g가 아니면 실패로 보고 바꾸지 않는다.
-static void calibrateAxis() {
+static void sendAxisResult(bool ok, bool quiet = false);
+
+// 링버퍼(최근 0.2초)가 가만히 있고 중력 1g면 그 방향을 축으로 저장. 성공하면 true
+static bool tryAxisFromRing() {
   bool ok = false;
   Vec3 m = { 0, 0, 0 };
   uint16_t n = g_ring.count;
@@ -823,7 +831,27 @@ static void calibrateAxis() {
       g_axisSaved = true;
     }
   }
-  if (!DEBUG_RAW) {
+  return ok;
+}
+
+// 명령 a: 바로 판단하지 않고 최대 4초 동안 "가만히 있는 0.2초"를 기다린다 (카운트다운에 정확히 맞출 필요 없음)
+static void calibrateAxis() {
+  g_axisArmUntilMs = millis() + 4000;
+  if (!DEBUG_RAW) Serial.println(F("[AXIS] 스틱 끝을 천장으로 세우고 잠깐 가만히 — 4초 안에"));
+}
+
+// 100Hz마다 (축 기다리는 중이면)
+static void pollAxisArm(uint32_t nowMs) {
+  if (!g_axisArmUntilMs) return;
+  bool ok = tryAxisFromRing();
+  bool timeout = (int32_t)(nowMs - g_axisArmUntilMs) >= 0;
+  if (!ok && !timeout) return;
+  g_axisArmUntilMs = 0;
+  sendAxisResult(ok);
+}
+
+static void sendAxisResult(bool ok, bool quiet) {
+  if (!DEBUG_RAW && !quiet) {
     if (ok) {
       Serial.print(F("[AXIS] 스틱 축 저장 ("));
       Serial.print(g_stickAxis.x, 2); Serial.print(',');
@@ -831,7 +859,7 @@ static void calibrateAxis() {
       Serial.print(g_stickAxis.z, 2);
       Serial.println(F(") — 이제 스틱을 스네어 쪽으로 겨누고 'c'"));
     } else {
-      Serial.println(F("[AXIS] 실패 — 스틱 끝을 천장으로 세우고 가만히 든 채 다시 'a'"));
+      Serial.println(F("[AXIS] 실패 — 4초 안에 가만히 있는 순간이 없었음. 스틱 끝을 천장으로 세우고 다시 'a'"));
     }
   }
   HitPacket p;
@@ -844,6 +872,47 @@ static void calibrateAxis() {
     p.bytes[3 + k * 2] = (uint8_t)((uint16_t)v[k] >> 8);
   }
   if (g_hitQueue) xQueueSend(g_hitQueue, &p, 0);
+}
+
+// 휘둘러서 축 찾기 진행 · 결과 패킷
+static void sendLearn(uint8_t state, uint8_t why) {
+  HitPacket p = {};
+  p.bytes[0] = PKT_LEARN;
+  p.bytes[1] = (uint8_t)g_learn.hits();
+  p.bytes[2] = airband::AxisLearner::NEED_HITS;
+  p.bytes[3] = state;
+  p.bytes[4] = why;
+  if (g_hitQueue) xQueueSend(g_hitQueue, &p, 0);
+}
+
+static void startLearn() {
+  g_learn.start();
+  g_learnUntilMs = millis() + 45000;
+  sendLearn(0, 0);
+  if (!DEBUG_RAW) Serial.println(F("[AXIS] 휘둘러서 축 찾기 — 스틱을 화면 쪽으로 들고 손목으로 드럼 치듯 12번 (여러 드럼)"));
+}
+
+// 끝났으면 축 저장 · 결과 보내기
+static void finishLearn(bool timeout) {
+  airband::Vec3 a;
+  float q = 0;
+  uint8_t why = 1;
+  bool ok = !timeout && g_learn.result(a, q, why);
+  g_learn.stop();
+  g_learnUntilMs = 0;
+  if (ok) {
+    g_stickAxis = a;
+    g_orient.setAxis(g_stickAxis);
+    saveStickAxis();
+    g_axisSaved = true;
+  }
+  sendLearn(ok ? 1 : 2, ok ? 0 : why);
+  sendAxisResult(ok, true);
+  if (!DEBUG_RAW) {
+    Serial.print(F("[AXIS] 휘둘러서 축 찾기 "));
+    Serial.print(ok ? F("성공 · 점수 ") : F("실패 · 이유 "));
+    if (ok) Serial.println(q, 2); else Serial.println(why);
+  }
 }
 
 static void printStatus() {
@@ -902,6 +971,7 @@ static void printStatus() {
 //   < · > : 좌우 기준 1° 옮기기 (< = 지금 방향을 1° 더 왼쪽으로 읽음, > = 오른쪽)
 //   ^ · _ : 위아래 기준 1° 옮기기 (^ = 1° 더 위로 읽음)
 //     웹이 연주가 끝나면 "어느 드럼을 노렸는데 실제로는 몇 ° 빗나갔나"를 재서 이 명령을 여러 번 보낸다
+//   w : 휘둘러서 축 찾기 — 드럼 치듯 12번 치면 축을 계산해 저장 (진행 PKT_LEARN, 결과 PKT_AXIS)
 //   ? : 상태 한 줄 출력 (시리얼)
 static void handleCommand(int c) {
   switch (c) {
@@ -912,6 +982,7 @@ static void handleCommand(int c) {
     case 'm': case 'M': g_streamMotion = true;  break;
     case 'x': case 'X': g_streamMotion = false; break;
     case 'a': case 'A': calibrateAxis();        break;
+    case 'w': case 'W': startLearn();           break;
     case 'k': case 'K': g_mode = MODE_CONDUCT; g_ictus.reset(); break;
     case 'd': case 'D': g_mode = MODE_DRUM;     break;
     case '1': case '2': case '3': {
@@ -1071,6 +1142,21 @@ static void detectHit(float m0) {
   if (isPeak && refractoryOver) {
     g_hasHit    = true;
     g_lastHitMs = g_m1Ms;
+
+    // 휘둘러서 축 찾기: 타격 직전 50ms(피크 앞 5샘플) 평균 자이로 = 내려치는 회전
+    if (g_learn.active() && g_ring.count >= 8) {
+      airband::Vec3 pre = { 0, 0, 0 };
+      const airband::Vec3& bz = g_gyroBias.bias;
+      for (uint16_t i = g_ring.count - 7; i < g_ring.count - 2; i++) {
+        const airband::Vec3& gy = g_ring.at(i).gyro;
+        pre.x += gy.x - bz.x; pre.y += gy.y - bz.y; pre.z += gy.z - bz.z;
+      }
+      pre = { pre.x / 5, pre.y / 5, pre.z / 5 };
+      uint16_t before = g_learn.hits();
+      g_learn.hit(pre, g_orient.gravityBody());
+      if (g_learn.hits() != before) sendLearn(0, 0);
+      if (g_learn.ready()) finishLearn(false);
+    }
 
     uint8_t cls = classifyHit(g_ring, g_m1Zone);
     uint8_t vel = magnitudeToVelocity(g_m1);
@@ -1290,6 +1376,12 @@ void loop() {
   uint32_t nowMs = millis();
   g_ring.push(s, nowMs);
   g_gyroBias.correct(s.gyro, s.acc);   // 정지 판정 · bias 갱신은 예전처럼 100Hz 묶음(0.5초)으로
+  pollAxisArm(nowMs);
+  if (g_learn.active()) {
+    const airband::Vec3& bz = g_gyroBias.bias;
+    g_learn.sample({ s.gyro.x - bz.x, s.gyro.y - bz.y, s.gyro.z - bz.z }, g_orient.gravityBody());
+    if ((int32_t)(nowMs - g_learnUntilMs) >= 0) finishLearn(true);
+  }
   uint8_t zone = g_orient.zone(ZONES);
   float m0 = sqrtf(s.acc.x * s.acc.x + s.acc.y * s.acc.y + s.acc.z * s.acc.z);
 

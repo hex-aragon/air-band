@@ -25,9 +25,21 @@ export const PKT_MOTION = 0x80;
 export const PKT_AXIS = 0x81;
 /** 기기 정보 패킷 — 펌웨어 PKT_INFO (명령 i · L · R의 답). [1] hand 0/1 [2] 형식 버전 [3] mode */
 export const PKT_INFO = 0x82;
+/** 휘둘러서 축 찾기 진행 — 펌웨어 PKT_LEARN (명령 w). [1] 모은 타격 [2] 필요한 수 [3] 0 진행 · 1 성공 · 2 실패 [4] 실패 이유 */
+export const PKT_LEARN = 0x83;
+
+/** 휘둘러서 축 찾기 진행 */
+export interface LearnProgress {
+  hand: number;
+  hits: number;
+  need: number;
+  state: 'run' | 'ok' | 'fail';
+  /** 실패 이유: 1 시간 초과 · 타격 부족, 2 회전 방향이 또렷하지 않음, 3 내려치는 방향이 들쭉날쭉, 4 스틱이 수직에 가까움 */
+  why: number;
+}
 
 /** 보드에 보내는 한 글자 명령 (펌웨어 handleCommand와 같음) */
-export const CMD = { recenter: 'c', axis: 'a', motionOn: 'm', motionOff: 'x', conduct: 'k', drum: 'd', saveLeft: 'L', saveRight: 'R', info: 'i', nudgeLeft: '<', nudgeRight: '>', nudgeUp: '^', nudgeDown: '_' } as const;
+export const CMD = { recenter: 'c', axis: 'a', motionOn: 'm', motionOff: 'x', conduct: 'k', drum: 'd', learnAxis: 'w', saveLeft: 'L', saveRight: 'R', info: 'i', nudgeLeft: '<', nudgeRight: '>', nudgeUp: '^', nudgeDown: '_' } as const;
 
 /** 축 맞추기 결과 */
 export interface AxisResult {
@@ -215,6 +227,8 @@ export class AirBandConnection {
   onHit: (e: HitEvent) => void = () => {};
   onMotion: (m: MotionEvent) => void = () => {};
   onAxis: (r: AxisResult) => void = () => {};
+  /** 휘둘러서 축 찾기 진행 (명령 w) */
+  onLearn: (p: LearnProgress) => void = () => {};
   /** 전체 상태: 스틱이 하나라도 연결돼 있으면 'connected'. 스틱 수가 바뀔 때마다 다시 불린다 */
   onState: (s: ConnState, detail?: string) => void = () => {};
   onBattery: (b: BatteryInfo) => void = () => {};
@@ -552,6 +566,10 @@ export class AirBandConnection {
     }
     for (const m of parseMotions(dv, receivedAt)) this.onMotion({ ...m, hand: b.hand });
     for (let off = 0; off + PACKET_SIZE <= dv.byteLength; off += PACKET_SIZE) {
+      if (dv.getUint8(off) === PKT_LEARN) {
+        const st = dv.getUint8(off + 3);
+        this.onLearn({ hand: b.hand, hits: dv.getUint8(off + 1), need: dv.getUint8(off + 2), state: st === 1 ? 'ok' : st === 2 ? 'fail' : 'run', why: dv.getUint8(off + 4) });
+      }
       if (dv.getUint8(off) === PKT_INFO) {
         b.axisSaved = dv.getUint8(off + 4) === 1;
         this.applyBoardHand(b, dv.getUint8(off + 1));

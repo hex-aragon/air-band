@@ -15,6 +15,7 @@
 import './header.css';
 import { CMD, HAND_NAME, MAX_STICKS, webBluetoothSupport, type AirBandConnection, type ConnState } from '../ble';
 import { ZONE_PRESETS, getZoneWidth, setZoneWidth, type ZoneWidth } from '../motion';
+import { isDevMode, setDevMode } from '../debuglog';
 import { DRUM_INFO } from '../drums';
 
 export type PageId = 'home' | 'rhythm' | 'kit' | 'pads' | 'conduct' | 'kendo' | 'tinyml';
@@ -208,6 +209,14 @@ function togglePop(force?: boolean): void {
     if (!bt.ok) pop.append(el('p', 'ab-note', bt.reason!));
     pop.append(el('p', 'ab-note', '센서가 없어도 키보드 · 마우스 · 터치로 할 수 있어요'));
   }
+  // 개발자 모드: 연주 기록 · 일치도 분석 · 실시간 각도 (debuglog.ts). 켜고 끄면 페이지를 다시 연다
+  const dev = isDevMode();
+  const devBtn = el('button', 'ab-item ab-dev', `<b>🔧 개발자 모드 ${dev ? '끄기' : '켜기'}</b><small>${dev ? '지금 켜짐 — 연주 기록 · 분석 중' : '연주 기록 · 드럼별 일치도 · 실시간 각도 표시'}</small>`);
+  devBtn.addEventListener('click', () => {
+    setDevMode(!dev);
+    location.reload();
+  });
+  pop.append(devBtn);
   pop.hidden = false;
 }
 
@@ -329,6 +338,11 @@ export function attachStick(c: AirBandConnection, o: StickOpts = {}): void {
       if (d) toast(d);
     }
   };
+  const pageLearn = c.onLearn;
+  c.onLearn = (p) => {
+    pageLearn(p);
+    wizardLearn(p);
+  };
   const pageAxis = c.onAxis;
   c.onAxis = (r) => {
     pageAxis(r);
@@ -395,6 +409,8 @@ function openWizard(s: number): void {
   closeWizard();
   // 축은 스틱을 다시 붙이지 않는 한 그대로라 보드에 저장해 둔다 → 저장돼 있으면 정면 맞추기부터
   const list = conn?.sticks ?? [];
+  learnMsg = '';
+  learnProg.clear();
   axisSkipped = s === 1 && list.length > 0 && list.every((x) => x.axisSaved);
   if (axisSkipped) s = 2;
   step = s;
@@ -421,7 +437,9 @@ function renderWizard(extra?: { count?: number; result?: 'ok' | 'fail' }): void 
       <div class="ab-ill ab-ill-up"><div class="stick"></div><div class="arrow">⬆</div></div>
       <h3>① ${n} 축 맞추기 <small>처음 한 번만</small></h3>
       <p>${two ? `<b>두 ${n} 모두</b> ` : `${n} `}끝이 <b>천장</b>을 향하게 똑바로 세우고 <b>가만히</b> 드세요.<br />센서를 어떻게 붙였든 이걸로 ${n} 방향을 알아냅니다.</p>`;
-    actions = `<button class="ghost" data-act="skip">이미 했어요 → 다음</button><button class="primary" data-act="axis">시작 (3초)</button>`;
+    body += `<p class="ab-small">세우기가 어려우면 → <b>🥁 휘둘러서 찾기</b>: ${n}을 화면 쪽으로 들고 <b>손목으로 드럼 치듯 12번</b> (여러 드럼을 번갈아). 팔뚝을 크게 비틀지 말고 손목으로. <i>실험 기능</i></p>`;
+    if (learnMsg) body += `<div class="ab-learn">${learnMsg}</div>`;
+    actions = `<button class="ghost" data-act="skip">이미 했어요 → 다음</button><button class="ghost" data-act="learn">🥁 휘둘러서 찾기</button><button class="primary" data-act="axis">세웠어요</button>`;
   } else if (step === 2) {
     body = `
       <div class="ab-ill ab-ill-front"><div class="screen">💻</div><div class="stick"></div></div>
@@ -475,15 +493,31 @@ function act(a: string): void {
   }
   if (a === 'back') return go(1);
   if (a === 'axis') {
-    countdown(3, () => {
-      waitingAxis = true;
-      axisDone.clear();
-      void conn?.send(CMD.axis);
-      // 보드가 답을 안 주면(예전 펌웨어) 2초 뒤 그냥 다음으로
-      setTimeout(() => {
-        if (waitingAxis) wizardAxis(true);
-      }, 2000);
-    });
+    // 보드가 4초 동안 "가만히 있는 순간"을 기다렸다가 잰다 → 카운트다운에 맞출 필요 없음
+    waitingAxis = true;
+    axisDone.clear();
+    learnMsg = '⏳ 세운 채로 잠깐 가만히… (4초 안에 가만히 있는 순간을 잡아요)';
+    renderWizard();
+    void conn?.send(CMD.axis);
+    // 보드가 답을 안 주면(예전 펌웨어) 5초 뒤 그냥 다음으로
+    setTimeout(() => {
+      if (waitingAxis) wizardAxis(true);
+    }, 5000);
+  }
+  if (a === 'learn') {
+    waitingAxis = true;
+    axisDone.clear();
+    learnProg.clear();
+    learnMsg = `🥁 지금 드럼 치듯 쳐 보세요 — 손목으로, 여러 드럼을 번갈아 (0/12)`;
+    renderWizard();
+    void conn?.send(CMD.learnAxis);
+    // 예전 펌웨어는 w를 몰라서 아무 답이 없다
+    setTimeout(() => {
+      if (dlg && step === 1 && waitingAxis && learnProg.size === 0) {
+        learnMsg = '⚠ 이 보드 펌웨어는 휘둘러서 찾기를 몰라요 — 펌웨어를 새로 올리거나 세우기 방법을 쓰세요';
+        renderWizard();
+      }
+    }, 3000);
   }
   if (a === 'center') {
     countdown(2, () => {
@@ -514,6 +548,18 @@ function countdown(sec: number, done: () => void): void {
 }
 
 /** 축 맞추기 결과. 스틱 두 개면 둘 다 올 때까지 기다린다 (hand가 없으면 = 폰 · 시간 초과 → 바로) */
+/** 휘둘러서 찾기 진행 문구 (손별) */
+let learnMsg = '';
+const learnProg = new Map<number, string>();
+const LEARN_WHY = ['', '타격이 모자람(45초 안에 12번)', '회전 방향이 또렷하지 않음 — 손목으로 위아래 크게', '내려치는 방향이 들쭉날쭉', '스틱이 너무 세워져 있음 — 화면 쪽으로 수평 가깝게'];
+function wizardLearn(p: { hand: number; hits: number; need: number; state: 'run' | 'ok' | 'fail'; why: number }): void {
+  if (!dlg || step !== 1) return;
+  const who = stickN() >= 2 ? `${HAND_NAME[p.hand]} ` : '';
+  learnProg.set(p.hand, p.state === 'run' ? `${who}${p.hits}/${p.need}` : p.state === 'ok' ? `${who}✓` : `${who}✗ ${LEARN_WHY[p.why] ?? ''}`);
+  learnMsg = `🥁 드럼 치듯 쳐 보세요 — ${[...learnProg.values()].join(' · ')}`;
+  renderWizard();
+}
+
 function wizardAxis(ok: boolean, hand?: number): void {
   if (!dlg || !waitingAxis) return;
   if (hand !== undefined) {
@@ -522,6 +568,7 @@ function wizardAxis(ok: boolean, hand?: number): void {
     ok = [...axisDone.values()].every(Boolean);
   }
   waitingAxis = false;
+  if (ok) learnMsg = '';
   renderWizard({ result: ok ? 'ok' : 'fail' });
   if (ok) setTimeout(() => go(2), 700);
 }

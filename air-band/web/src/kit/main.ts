@@ -9,6 +9,7 @@
 //
 //   연결 · 맞추기 · 드럼 간격은 위 메뉴의 스틱 버튼(ui/header.ts)이 맡는다.
 //   센서 방향이 들어오는 동안에는 센서가 조준을 맡고, 끊기면 마우스 · 터치로 조준할 수 있다.
+import { isDevMode, DevHud } from '../debuglog';
 import { mountHeader, attachStick, calibrate, stickConnected } from '../ui/header';
 mountHeader('kit');
 
@@ -48,8 +49,14 @@ function hit(cls: number, velocity: number, hand = 0): void {
 // ---------------------------------------------------------------------------
 // 센서 (연결 버튼은 위 메뉴가 숨은 #connect · #phone을 누른다)
 // ---------------------------------------------------------------------------
-conn.onHit = (e) => hit(e.cls, e.velocity, e.hand);
+// 개발자 모드면 실시간 각도 · 타격 표시 (debuglog.ts)
+const devHud = isDevMode() ? new DevHud() : null;
+conn.onHit = (e) => {
+  devHud?.hit(e.cls, e.hand);
+  hit(e.cls, e.velocity, e.hand);
+};
 conn.onMotion = (m: MotionEvent) => {
+  devHud?.motion(m);
   const hand = m.hand ?? 0;
   if (hand === 0) lastMotionAt = m.receivedAt; // 마우스 조준과 다투는 건 오른손(첫 스틱)만
   scene.setAim({ h: m.headingDeg, e: m.elevationDeg }, m.zone, hand);

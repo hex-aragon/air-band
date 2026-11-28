@@ -289,3 +289,24 @@ body.ab-app {
 .ab-handchk { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin: 4px 0 8px; }
 .ab-handchk span { padding: 6px 12px; border-radius: 999px; background: #1b1f2c; border: 1px solid #2c3247; font-size: 13px; color: #aab2c5; }
 .ab-handchk span.ok { border-color: #34d399; color: #d1fae5; background: rgb(52 211 153 / 0.15); }
+
+/* 개발자 모드 (debuglog.ts) */
+.ab-dev small { opacity: 0.8; }
+.dbg-hud {
+  position: fixed; left: 8px; bottom: 8px; z-index: 50; pointer-events: none;
+  background: rgba(10, 12, 20, 0.82); color: #9ef0c0; border: 1px solid #2c3a33; border-radius: 8px;
+  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 6px 9px; max-width: calc(100vw - 16px);
+}
+.dbg-box { margin-top: 14px; text-align: left; background: rgba(20, 24, 36, 0.9); border: 1px solid #3a4258; border-radius: 12px; padding: 12px 14px; color: #e6e9f2; font-size: 13px; }
+.dbg-box h3 { margin: 0 0 8px; font-size: 16px; }
+.dbg-box h3 small { font-size: 11px; color: #9aa3bd; font-weight: 400; margin-left: 6px; }
+.dbg-adv { margin: 0 0 8px; padding-left: 18px; }
+.dbg-adv li { margin: 3px 0; }
+.dbg-sum, .dbg-note { color: #aab2c8; font-size: 12px; margin: 6px 0; }
+.dbg-t { border-collapse: collapse; margin: 8px 0; width: 100%; font-size: 12px; display: block; overflow-x: auto; }
+.dbg-t th, .dbg-t td { border: 1px solid #343b50; padding: 3px 6px; text-align: center; white-space: nowrap; }
+.dbg-t td.ok { background: rgba(60, 180, 110, 0.25); }
+.dbg-t td.bad { background: rgba(230, 70, 80, 0.3); }
+.dbg-act { display: flex; gap: 6px; flex-wrap: wrap; }
+.dbg-act button { font-size: 12px; padding: 5px 10px; }
+.ab-learn { margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: rgba(255, 170, 60, 0.14); border: 1px solid rgba(255, 170, 60, 0.45); font-weight: 600; }

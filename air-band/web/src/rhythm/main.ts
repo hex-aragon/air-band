@@ -31,7 +31,8 @@
 
 import { mountHeader, attachStick, calibrate, stickConnected, toast } from '../ui/header';
 import { AimFix } from '../aimfix';
-import { ZONE_DEG } from '../motion';
+import { isDevMode, PlayLog, DevHud, renderAnalysis } from '../debuglog';
+import { ZONE_DEG, getZoneWidth } from '../motion';
 mountHeader('rhythm');
 
 import { AirBandConnection, CMD, HAND_NAME } from '../ble';
@@ -421,6 +422,17 @@ function startGame(continueMs?: number): void {
   const kicks = settings.autoKick ? chart.notes.filter((n) => n.lane === KICK) : [];
   aimFix.reset();
   game = new RhythmGame(settings.autoKick ? chart.notes.filter((n) => n.lane !== KICK) : chart.notes);
+  if (devMode)
+    playLog.begin(titleOf(pick), game.notes.length, () => songStart, {
+      zoneWidth: getZoneWidth(),
+      offsetMs: settings.offsetMs,
+      autoKick: settings.autoKick,
+      level: settings.level,
+      media,
+      sticks: conn.sticks,
+      phone: conn.isPhone,
+      ua: navigator.userAgent,
+    });
   popups.length = 0;
   events = [];
 
@@ -564,6 +576,10 @@ function finishSong(): void {
     save('airband.rhythm.best', best);
   }
   showResult();
+  const session = playLog.finish();
+  const dbg = $('res-debug');
+  dbg.hidden = !(devMode && session);
+  if (devMode && session) renderAnalysis(dbg, session);
   setState('result');
   // 스틱 방향이 한쪽으로 밀려 있었으면 보드 기준을 고친다 (다음 곡부터 적용)
   if (!conn.isPhone) {
@@ -652,6 +668,10 @@ function setState(s: State): void {
  */
 /** 연주가 끝나면 스틱 좌우 오차를 고친다 (aimfix.ts) */
 const aimFix = new AimFix();
+/** 개발자 모드: 연주 기록 · 분석 (debuglog.ts). 꺼져 있으면 기록 안 함 */
+const devMode = isDevMode();
+const playLog = new PlayLog();
+const devHud = devMode ? new DevHud() : null;
 
 /** sensor = 스틱(보드 · 폰) 타격이면 true. 키보드 · 화면 터치는 방향 오차 계산에 안 씀 */
 function onInput(cls: number, perfTime: number, velocity = INPUT_VELOCITY, hand = 0, sensor = false): void {
@@ -670,7 +690,11 @@ function onInput(cls: number, perfTime: number, velocity = INPUT_VELOCITY, hand 
   const t = perfTime - songStart - settings.offsetMs;
   trail.hit(perfTime - songStart, cls, velocity);
   const r = game.hit(cls, t);
-  if (sensor) aimFix.observe(hand, r ? cls : game.pendingNear(t)?.lane, performance.now(), ZONE_DEG.left * 1.2);
+  const wantLane = r ? cls : game.pendingNear(t)?.lane;
+  if (sensor) aimFix.observe(hand, wantLane, performance.now(), ZONE_DEG.left * 1.2);
+  if (playLog.active)
+    playLog.hit({ t, hand, cls, vel: velocity, sensor, board: sensor ? perfTime : undefined, recv: sensor ? performance.now() : undefined, want: wantLane, delta: r?.delta, judgement: r?.judgement });
+  if (sensor) devHud?.hit(cls, hand, wantLane);
   if (r) {
     popups.push({ lane: cls, judgement: r.judgement, at: now, delta: r.delta });
     showJudge(r.judgement, r.delta);
@@ -719,6 +743,8 @@ conn.onHit = (e) => {
 conn.onMotion = (m) => {
   const hand = m.hand ?? 0;
   aimFix.motion(m);
+  devHud?.motion(m);
+  if (playLog.active && state === 'play') playLog.motion(m);
   // 연주 영상의 빛 궤적은 오른손(첫) 스틱 하나로 그린다
   if (state === 'play' && hand === 0) trail.motion(m.receivedAt - songStart, m.headingDeg, m.elevationDeg);
   aimByHand[hand] = m.zone;
@@ -1061,6 +1087,7 @@ function frame(now: number): void {
     scheduleAudio(t);
 
     for (const n of game.update(t - settings.offsetMs)) {
+      playLog.miss(n.time, n.lane);
       popups.push({ lane: n.lane, judgement: 'miss', at: now, delta: 0 });
       showJudge('miss', 0);
     }
