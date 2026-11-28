@@ -180,6 +180,33 @@ function saveHand(id: string, hand: number): void {
   }
 }
 
+// [설명] 새로고침 · 다른 화면으로 가도 연결 유지 (2026-11-29)
+//   웹 페이지를 다시 열면 블루투스 연결은 브라우저가 무조건 끊는다. 그래서 "연결해 둔 스틱 id"를 기억해 두고,
+//   다음 페이지가 열리면 navigator.bluetooth.getDevices()(이 사이트에 허락한 기기 목록)에서 찾아 선택 창 없이 다시 붙는다.
+//   보드가 바로 안 붙으면 광고를 기다렸다가(watchAdvertisements) 붙는다. 사용자가 [끊기]를 누른 스틱만 잊는다.
+//   getDevices가 없는 브라우저(크롬 설정에 따라)는 자동으로 못 붙음 → restore()가 'unsupported'를 돌려준다.
+const KEEP_KEY = 'airband.keepSticks';
+function loadKeep(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(KEEP_KEY) ?? '[]');
+    return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+function setKeep(id: string, on: boolean): void {
+  try {
+    const ids = loadKeep().filter((x) => x !== id);
+    if (on) ids.push(id);
+    localStorage.setItem(KEEP_KEY, JSON.stringify(ids.slice(-MAX_STICKS)));
+  } catch {
+    // 저장 불가 — 이번만
+  }
+}
+
+/** restore() 결과: 다시 붙인 스틱 수, 또는 기억한 스틱이 없음 / 브라우저가 못 함 */
+export type RestoreResult = { restored: number; remembered: number; unsupported: boolean };
+
 export class AirBandConnection {
   onHit: (e: HitEvent) => void = () => {};
   onMotion: (m: MotionEvent) => void = () => {};
@@ -234,6 +261,7 @@ export class AirBandConnection {
       board = this.makeBoard(device, hand);
       this.boards.push(board);
       saveHand(device.id, hand);
+      setKeep(device.id, true);
       // 첫 연결이 "GATT 실패"로 가끔 튕긴다(특히 Windows) → 몇 번 다시 시도
       await this.withRetry(board, () => this.attach(board!), 3);
     } catch (err) {
@@ -334,6 +362,72 @@ export class AirBandConnection {
     this.emitState(this.boards.some((x) => x.ready) ? 'connected' : 'disconnected');
   }
 
+  /** 자동으로 다시 붙이는 중이면 true (위 메뉴가 맞추기 안내를 다시 띄우지 않게) */
+  restoring = false;
+
+  /**
+   * 지난번에 연결해 둔 스틱에 선택 창 없이 다시 붙는다 (페이지 열릴 때 한 번). 위 [설명] 참고.
+   * 기다리는 시간은 스틱마다 최대 waitMs. 못 붙은 스틱은 기억에 남겨 둬서 다음에 또 시도한다.
+   */
+  async restore(waitMs = 12000): Promise<RestoreResult> {
+    const ids = loadKeep();
+    const bt = navigator.bluetooth as Bluetooth & { getDevices?: () => Promise<BluetoothDevice[]> };
+    if (!ids.length) return { restored: 0, remembered: 0, unsupported: false };
+    if (!bt?.getDevices) return { restored: 0, remembered: ids.length, unsupported: true };
+    let devices: BluetoothDevice[];
+    try {
+      devices = (await bt.getDevices()).filter((d) => ids.includes(d.id));
+    } catch {
+      return { restored: 0, remembered: ids.length, unsupported: true };
+    }
+    if (!devices.length) return { restored: 0, remembered: ids.length, unsupported: true };
+    this.restoring = true;
+    this.emitState('connecting', '지난번 스틱에 다시 붙는 중');
+    const results = await Promise.all(devices.map((d) => this.restoreOne(d, waitMs)));
+    const restored = results.filter(Boolean).length;
+    this.emitState(this.boards.some((b) => b.ready) ? 'connected' : 'disconnected');
+    this.restoring = false;
+    return { restored, remembered: ids.length, unsupported: false };
+  }
+
+  private async restoreOne(device: BluetoothDevice, waitMs: number): Promise<boolean> {
+    if (this.phone || this.boards.some((b) => b.device.id === device.id) || this.boards.length >= MAX_STICKS) return false;
+    const used = new Set(this.boards.map((b) => b.hand));
+    const saved = loadHands()[device.id];
+    const named = device.name === DEVICE_NAME_LEFT ? 1 : undefined;
+    const hand = [named, saved].find((h) => h !== undefined && !used.has(h)) ?? [0, 1].find((h) => !used.has(h))!;
+    const board = this.makeBoard(device, hand);
+    this.boards.push(board);
+    const deadline = performance.now() + waitMs;
+    // 1) 바로 붙어 보기 (방금까지 연결돼 있던 보드면 대개 된다)
+    try {
+      await this.attach(board);
+      return true;
+    } catch {
+      // 2) 보드 광고를 기다렸다가 붙기
+    }
+    const dev = device as BluetoothDevice & { watchAdvertisements?: (o?: { signal?: AbortSignal }) => Promise<void> };
+    const abort = new AbortController();
+    const seen = new Promise<void>((res) => {
+      (device as unknown as EventTarget).addEventListener('advertisementreceived', () => res(), { once: true });
+      dev.watchAdvertisements?.({ signal: abort.signal }).catch(() => {});
+    });
+    while (board.want && performance.now() < deadline) {
+      const left = deadline - performance.now();
+      await Promise.race([seen, new Promise((r) => setTimeout(r, Math.min(2000, left)))]);
+      try {
+        await this.attach(board);
+        abort.abort();
+        return true;
+      } catch {
+        // 다음 시도
+      }
+    }
+    abort.abort();
+    this.removeBoard(board);
+    return false;
+  }
+
   /** 폰 단독 모드인지 */
   get isPhone(): boolean {
     return this.phone !== null;
@@ -381,6 +475,7 @@ export class AirBandConnection {
     }
     for (const b of [...this.boards]) {
       b.want = false;
+      setKeep(b.device.id, false);
       if (b.device.gatt?.connected) b.device.gatt.disconnect();
       else this.removeBoard(b);
     }
@@ -392,6 +487,7 @@ export class AirBandConnection {
     const b = this.boards.find((x) => x.hand === hand);
     if (!b) return;
     b.want = false;
+    setKeep(b.device.id, false);
     if (b.device.gatt?.connected) b.device.gatt.disconnect();
     else {
       this.removeBoard(b);

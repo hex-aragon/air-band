@@ -8,7 +8,11 @@
 
 쓰는 법 (아무 폴더에서)
   python -m venv venv && venv/bin/pip install manifold3d numpy
-  venv/bin/python make_stick.py            -> out/ 폴더에 STL 생성
+  venv/bin/python make_stick.py            -> out/L/ · out/R/ 폴더에 왼손 · 오른손 STL 생성
+
+왼손 · 오른손 표시 (2026-11-29)
+  그립 바깥(뚜껑 쪽 B)과 손목 상자 뚜껑 · 옆면에 큰 글자 L / R을 0.8mm 깊이로 새긴다.
+  추천 색: 오른손 = 주황, 왼손 = 하늘색 (웹 화면의 스틱 색과 같음). 새긴 홈에 매니큐어 · 아크릴 물감을 채우면 더 잘 보인다.
 
 ★ 치수 주의: 아래 "TODO: 실측" 값은 자리표시다. 캘리퍼스로 실제 부품을 재서 바꾼 뒤 출력할 것.
   (NU40 DK 보드 크기 · USB 위치 · 배터리 크기 · IMU 모듈 크기 · 드럼스틱 굵기는 공개 자료로 확인하지 못함)
@@ -18,7 +22,7 @@ import os
 import sys
 
 import numpy as np
-from manifold3d import Manifold
+from manifold3d import CrossSection, Manifold
 
 # ───────────────────────── 고칠 값 ─────────────────────────
 # 그립
@@ -55,6 +59,8 @@ WALL = 2.0
 STRAP_W = 27.0          # 벨크로 밴드 폭(25mm 밴드 + 여유)
 FIT = 0.5               # 상자 안쪽 여유
 
+MARK_DEPTH = 0.8        # L / R 글자 새김 깊이
+MARK_H = 14.0           # 글자 높이 (그립)
 SEG = 96                # 원 분할 수 (클수록 매끈)
 
 TODO_PARAMS = ["STICK_D", "IMU_W", "IMU_L", "BOARD_L", "BOARD_W", "BOARD_H", "BATT_H", "USB_Z", "USB_OFFSET"]
@@ -116,11 +122,39 @@ def arrow_mark():
     return shaft + head
 
 
-def grip_halves():
+def letter(ch, h):
+    """굵은 블록 글자 L / R (폰트 없이 사각형으로). 2D, 글자 아래 가운데가 원점, 위 = +y"""
+    w, t = h * 0.62, h * 0.2   # 글자 폭 · 획 굵기
+    sq = lambda sx, sy, x, y: CrossSection.square([sx, sy]).translate([x, y])
+    if ch == "L":
+        c = sq(t, h, -w / 2, 0) + sq(w, t, -w / 2, 0)
+    else:  # R: 세로 획 + 위 고리(사각) + 비스듬한 다리
+        bowl_h = h * 0.56
+        c = sq(t, h, -w / 2, 0)
+        c = c + (sq(w, bowl_h, -w / 2, h - bowl_h) - sq(w - 2 * t, bowl_h - 2 * t, -w / 2 + t, h - bowl_h + t))
+        x0, y0 = -w / 2 + t + (w - 2 * t) * 0.25, h - bowl_h   # 고리 아래 가운데쯤에서
+        x1 = w / 2 - t                                          # 오른쪽 아래로 내려가는 다리
+        leg = CrossSection.hull(sq(t, t * 1.2, x0, y0 - t * 0.2) + sq(t, t, x1, 0))
+        c = c + leg
+        c = c ^ sq(w, h, -w / 2, 0)   # 다리 끝이 글자 밖으로 안 나가게
+    return c
+
+
+def mark_cut(ch, h, depth):
+    """글자를 새길 때 빼낼 입체 (z=0 아래로 depth, 위로 1mm 여유)"""
+    return letter(ch, h).translate([0, -h / 2]).extrude(depth + 1.0).translate([0, 0, -depth])
+
+
+def grip_halves(hand="R"):
     g = grip() - arrow_mark()
     big = GRIP_OD + 10
     half_a = g ^ box(big, big / 2, GRIP_LEN + 2, y=-big / 4, z=-1)   # y<0 : IMU가 놓이는 쪽
     half_b = g ^ box(big, big / 2, GRIP_LEN + 2, y=big / 4, z=-1)    # y>0 : 뚜껑 쪽
+    # B쪽 바깥 둥근 면에 L / R 새김: 글자 위 = 스틱 끝(+z), 바깥(+y)에서 읽힘. IMU 칸과 첫 나사 사이
+    zc = IMU_Z0 + (IMU_L + IMU_FIT) / 2
+    cut = mark_cut(hand, MARK_H, MARK_DEPTH + 1.0)        # 둥근 면이라 1mm 더 깊게 잘라 가장자리까지 새김
+    cut = cut.rotate([-90, 0, 0]).rotate([0, 180, 0])      # 글자 면 → +y를 바라봄, 위 = +z
+    half_b = half_b - cut.translate([0, GRIP_OD / 2 + 1.0, zc])
     for x, z in grip_screw_spots():
         half_b = half_b - ycyl(GRIP_OD, SCREW_HOLE, x, z, 0)
         half_b = half_b - ycyl(GRIP_OD, 4.2, x, z, GRIP_OD / 2 - 3.5)   # 나사 머리 자리
@@ -131,7 +165,7 @@ def grip_halves():
     return settle(a), settle(b)
 
 
-def wrist_box():
+def wrist_box(hand="R"):
     il, iw = BOARD_L + 2 * FIT, BOARD_W + 2 * FIT
     ih = BATT_H + BOARD_H + 2.0
     ol, ow, oh = il + 2 * WALL, iw + 2 * WALL, ih + WALL
@@ -150,15 +184,23 @@ def wrist_box():
         yc = s_ * (ow / 2 + 3.5)
         ear = box(STRAP_W + 8, 7.0, 5.0, y=yc) - box(STRAP_W, 3.0, 6.0, y=yc + s_ * 0.5, z=-0.5)
         b = b + ear
+    # 긴 변 바깥 양옆에 L / R (밴드 귀 위쪽 벽)
+    for s_ in (-1, 1):
+        cut = mark_cut(hand, min(10.0, oh - 7.0), MARK_DEPTH).rotate([90, 0, 0]).rotate([0, 0, 180 if s_ > 0 else 0])
+        b = b - cut.translate([0, s_ * ow / 2, 5.0 + (oh - 5.0) / 2])
     return settle(b)
 
 
-def wrist_lid():
+def wrist_lid(hand="R"):
     il, iw = BOARD_L + 2 * FIT, BOARD_W + 2 * FIT
     ol, ow = il + 2 * WALL, iw + 2 * WALL
     lid = box(ol, ow, WALL)
     lip = box(il - 0.4, iw - 0.4, 3.0, z=WALL) - box(il - 0.4 - 2 * 1.2, iw - 0.4 - 2 * 1.2, 3.1, z=WALL - 0.05)
     lid = lid + lip
+    # 바깥면(출력할 때 바닥면)에 큰 L / R. 바닥에 닿는 면이라 거울상으로 새겨야 뒤집었을 때 바로 읽힘
+    h = min(iw, il) * 0.7
+    cut = letter(hand, h).translate([0, -h / 2]).mirror([1, 0]).extrude(MARK_DEPTH + 0.5).translate([0, 0, -0.5])
+    lid = lid - cut
     # LED 확인 창 / 버튼 누르는 구멍은 보드 실측 뒤 드릴로 뚫거나 여기 추가
     return settle(lid)
 
@@ -188,8 +230,16 @@ def write_stl(m, path):
 def main():
     out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
     os.makedirs(out, exist_ok=True)
-    a, b = grip_halves()
-    parts = {"grip_half_a": a, "grip_half_b": b, "wrist_box": wrist_box(), "wrist_lid": wrist_lid()}
+    for hand in ("L", "R"):
+        os.makedirs(os.path.join(out, hand), exist_ok=True)
+        a, b = grip_halves(hand)
+        parts = {"grip_half_a": a, "grip_half_b": b, "wrist_box": wrist_box(hand), "wrist_lid": wrist_lid(hand)}
+        print(f"── {'왼손' if hand == 'L' else '오른손'} ({hand}) → out/{hand}/")
+        write_parts(parts, os.path.join(out, hand))
+    print("\n⚠ 아직 자리표시인 값(실측 필요): " + ", ".join(TODO_PARAMS))
+
+
+def write_parts(parts, out):
     for name, m in parts.items():
         if m.is_empty():
             sys.exit(f"{name}: 모양이 비었음 — 치수를 확인하세요")
@@ -198,7 +248,6 @@ def main():
         write_stl(m, os.path.join(out, name + ".stl"))
         print(f"{name:12s} {size[0]:6.1f} x {size[1]:6.1f} x {size[2]:6.1f} mm  부피 {m.volume() / 1000:5.1f} cm³  "
               f"(PLA 약 {m.volume() / 1000 * 1.24:4.0f} g, 속 100% 기준)")
-    print("\n⚠ 아직 자리표시인 값(실측 필요): " + ", ".join(TODO_PARAMS))
 
 
 if __name__ == "__main__":

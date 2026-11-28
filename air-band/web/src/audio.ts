@@ -45,6 +45,12 @@ export class DrumAudio {
     this.master = this.ctx.createGain();
     this.master.gain.value = 0.9;
     this.master.connect(this.ctx.destination);
+    // 스틱이 자동으로 다시 붙으면 버튼을 안 눌러서 소리가 잠겨 있다 → 화면을 처음 누르거나 키를 칠 때 깨운다
+    const wake = () => {
+      if (this.ctx.state !== 'running') void this.ctx.resume().catch(() => {});
+      if (this.ctx.state === 'running') for (const t of ['pointerdown', 'keydown', 'touchend'] as const) window.removeEventListener(t, wake, true);
+    };
+    for (const t of ['pointerdown', 'keydown', 'touchend'] as const) window.addEventListener(t, wake, true);
   }
 
   /** 모든 샘플을 미리 디코딩. 파일이 없으면 합성 소리로 대체 */

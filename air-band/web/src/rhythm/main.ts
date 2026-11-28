@@ -35,7 +35,7 @@ mountHeader('rhythm');
 import { AirBandConnection, CMD, HAND_NAME } from '../ble';
 import { DrumAudio } from '../audio';
 import { RhythmGame, WINDOW_MS, POINTS, type Judgement } from './game';
-import { SONGS, POP_SONGS, buildChart, type Chart, type Song, type PopSong } from './charts';
+import { SONGS, POP_SONGS, MELON_DATE, buildChart, type Chart, type Song, type PopSong } from './charts';
 import { zoneOfAim } from '../kit/scene';
 import { createKitView } from '../kit/view';
 import { fitTaps, fitKnownTaps, templateChart, onsetChart, analyzeAudio, refindBeats, LEVEL_NAMES, type Analysis, type BeatGrid, type Level } from './music';
@@ -149,6 +149,16 @@ type Pick_ = { kind: 'song'; song: Song } | { kind: 'track'; track: Track } | { 
 type Tab = 'orig' | 'files' | 'yt' | 'practice';
 let tab: Tab = 'orig';
 let levelFilter: 0 | Level = 0;
+/** 유튜브 탭 보기: 🔥 멜론 차트(기본, 순위순) · 🇰🇷 K-POP · 전체 — 브라우저에 기억 */
+type YtView = 'melon' | 'kpop' | 'all';
+let ytView: YtView = (() => {
+  try {
+    const v = localStorage.getItem('airband.ytView');
+    return v === 'kpop' || v === 'all' ? v : 'melon';
+  } catch {
+    return 'melon';
+  }
+})();
 
 
 const tracks: Track[] = load<{ list: SavedTrack[] }>('airband.rhythm.tracks', { list: [] }).list.map(({ popId, ...t }) => ({
@@ -1127,7 +1137,7 @@ function card(it: Pick_): HTMLButtonElement {
     emoji = it.pop.emoji;
     title = it.pop.title;
     sub = it.pop.artist;
-    desc = it.pop.why;
+    desc = it.pop.melon && !it.pop.why.startsWith('멜론') ? `🔥 멜론 ${it.pop.melon}위 · ${it.pop.why}` : it.pop.melon ? `🔥 ${it.pop.why}` : it.pop.why;
     thumb = it.pop.videoId;
     saved = tracks.find((t) => t.pop === it.pop);
     need = saved?.grid ? '▶ 바로 시작' : '▶ 유튜브';
@@ -1203,6 +1213,32 @@ function renderSongs(): void {
     });
     filters.append(f);
   }
+  if (tab === 'yt') {
+    const views: [YtView, string][] = [
+      ['melon', `🔥 멜론 차트 (${MELON_DATE.slice(5).replace('-', '/')})`],
+      ['kpop', '🎤 K-POP'],
+      ['all', '🌍 전체'],
+    ];
+    const row = document.createElement('div');
+    row.className = 'ytviews';
+    for (const [v, label] of views) {
+      const k = document.createElement('button');
+      k.className = 'ytview';
+      k.textContent = label;
+      k.setAttribute('aria-pressed', String(ytView === v));
+      k.addEventListener('click', () => {
+        ytView = v;
+        try {
+          localStorage.setItem('airband.ytView', v);
+        } catch {
+          // 저장 불가
+        }
+        renderSongs();
+      });
+      row.append(k);
+    }
+    filters.prepend(row);
+  }
   const list = $('songs');
   list.replaceChildren();
   const items: Pick_[] =
@@ -1214,7 +1250,9 @@ function renderSongs(): void {
           ? fileTracks.map((f) => ({ kind: 'file' as const, file: f }))
           : [
               ...tracks.filter((t) => !t.pop && !levelFilter).map((t) => ({ kind: 'track' as const, track: t })),
-              ...POP_SONGS.filter((p) => !levelFilter || p.level === levelFilter).map((p) => ({ kind: 'pop' as const, pop: p })),
+              ...POP_SONGS.filter((p) => (!levelFilter || p.level === levelFilter) && (ytView === 'all' || (ytView === 'kpop' ? p.kpop : p.melon !== undefined)))
+                .sort((a, b) => (ytView === 'melon' ? (a.melon ?? 999) - (b.melon ?? 999) : 0))
+                .map((p) => ({ kind: 'pop' as const, pop: p })),
             ];
   for (const it of items) list.append(card(it));
   if (!items.length) {

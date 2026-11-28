@@ -313,7 +313,7 @@ export function attachStick(c: AirBandConnection, o: StickOpts = {}): void {
       }
       if (grew) {
         toast(`✅ ${noun()} ${c.stickCount}개 연결됨 — 두 ${noun()}을 같이 맞춰요`);
-        if (opts.autoWizard) openWizard(1);
+        if (opts.autoWizard && !c.restoring) openWizard(1);
         return;
       }
       let shown = false;
@@ -323,7 +323,7 @@ export function attachStick(c: AirBandConnection, o: StickOpts = {}): void {
       } catch {
         // 저장 불가 — 매번 보여 줌
       }
-      if (opts.autoWizard && !shown) openWizard(1);
+      if (opts.autoWizard && !shown && !c.restoring) openWizard(1);
     } else if (s === 'disconnected') {
       closeWizard();
       if (d) toast(d);
@@ -344,6 +344,16 @@ export function attachStick(c: AirBandConnection, o: StickOpts = {}): void {
     pageHit(e);
     wizardHit(e.cls, e.hand);
   };
+  // 지난번에 연결해 둔 스틱이 있으면 선택 창 없이 다시 붙인다 (새로고침 · 다른 화면으로 가도 유지)
+  void c.restore().then((r) => {
+    if (r.restored > 0) {
+      toast(`✅ 지난번 ${noun()} ${r.restored}개에 자동으로 다시 붙었어요 — 소리가 안 나면 화면을 한 번 누르세요`);
+    } else if (r.remembered > 0 && r.unsupported) {
+      toast(`🔌 이 브라우저는 새로고침하면 ${noun()} 연결이 풀려요 — [${noun()} 연결]을 다시 누르거나, 크롬 주소창에 chrome://flags/#enable-web-bluetooth-new-permissions-backend 를 켜면 자동으로 다시 붙어요`);
+    } else if (r.remembered > 0) {
+      toast(`🔌 지난번 ${noun()}을 못 찾았어요 — 보드 전원을 켜고 [${noun()} 연결]을 눌러 주세요`);
+    }
+  });
 }
 
 /** 키보드 A / C 같은 단축키용: 안내 창을 그 단계로 연다 */
