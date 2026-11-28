@@ -227,13 +227,18 @@ static const uint8_t  MOTION_STREAM_HZ   = 25;
 //   여기서는 Nordic UART Service(NUS)라는, 시리얼 통신처럼 바이트를 주고받는 흔한 서비스를 쓴다.
 //
 // [설명] 큐(queue) = 태스크끼리 데이터를 넘기는 우체통. 8칸짜리라 전송이 밀려도 8개까지는 쌓인다.
-static const char*   BLE_DEVICE_NAME = "AirBand-R";
+// [설명] 한 펌웨어로 양손: 명령 L / R로 손을 정하면 플래시(HAND_FILE)에 저장하고 다시 켠다.
+//   오른손 = 이름 AirBand-R · hand 바이트 0, 왼손 = AirBand-L · 1. 저장된 값이 없으면 오른손.
+static const char*   BLE_NAME_RIGHT  = "AirBand-R";
+static const char*   BLE_NAME_LEFT   = "AirBand-L";
 static const uint8_t HAND_RIGHT      = 0;
+static const uint8_t HAND_LEFT       = 1;
 static const uint8_t MODE_DRUM       = 0;
 static const uint8_t MODE_CONDUCT    = 1;     // 지휘: 패킷 class 0 = 박, velocity = 박 크기, 시각 = 바닥점
 static const uint8_t HIT_QUEUE_LEN   = 8;     // 전송 대기 큐 길이 (가득 차면 가장 새 이벤트를 버림)
 static const uint8_t PKT_MOTION      = 0x80;  // 모션 패킷 표시 (타격 패킷의 0번 바이트 hand는 0/1)
 static const uint8_t PKT_AXIS        = 0x81;  // 축 맞추기 결과 [1] 1=성공 0=실패 [2..7] 축 x,y,z ×10000 (int16)
+static const uint8_t PKT_INFO        = 0x82;  // 기기 정보 (명령 i · L · R의 답) [1] hand 0/1 [2] 정보 형식 버전 1 [3] mode
 
 // ============================================================================
 // 자료형
@@ -272,7 +277,7 @@ struct SampleBuffer {
 
 // BLE로 보내는 8바이트 타격 이벤트
 // [설명] 패킷 구조 (브라우저의 web/src/ble.ts parsePackets()와 반드시 같아야 한다)
-//   [0] hand     : 0 = 오른손
+//   [0] hand     : 0 = 오른손, 1 = 왼손 (명령 L / R로 저장)
 //   [1] mode     : 0 = 드럼
 //   [2] class    : 0 스네어, 1 킥, 2 하이햇, 3 탐, 4 크래시
 //   [3] velocity : 1~127 (세기)
@@ -319,6 +324,9 @@ static airband::GyroBias         g_gyroBias;
 static airband::ZoneConfig ZONES = { ZONE_LEFT_DEG, ZONE_RIGHT_DEG, ZONE_UP_DEG };   // 명령 1/2/3으로 바뀜
 static Vec3         g_stickAxis = STICK_AXIS; // 지금 쓰는 스틱 끝 축 (플래시에 저장된 값이 있으면 그것)
 static const char*  AXIS_FILE = "/airband_axis.bin";
+static const char*  HAND_FILE = "/airband_hand.bin";
+static uint8_t      g_hand = HAND_RIGHT;      // 플래시에 저장된 손 (setup에서 읽음)
+static uint32_t     g_rebootAtMs = 0;         // 0이 아니면 이 시각에 다시 켬 (손 바꾼 뒤 BLE 이름 적용)
 static bool         g_orientReady = false;   // 부팅 보정을 마치고 방향 추정을 시작했는지
 static bool         g_calSteady = false;     // 부팅 보정이 가만히 있는 상태에서 끝났는지 ('?' 상태에 표시)
 static float        g_calSpread = 0.0f;      // 마지막 보정 시도에서 가장 크게 흔들린 축의 (최대-최소) °/s
@@ -597,7 +605,7 @@ static uint8_t magnitudeToVelocity(float peakG) {
 // [설명] (uint8_t)(ts >> 8) 은 32비트 정수에서 두 번째 바이트만 떼어내는 비트 연산이다.
 //   예) ts = 0x0001E240 (123456) → bytes[4..7] = 40 E2 01 00
 static void buildPacket(HitPacket& p, uint8_t cls, uint8_t vel, uint32_t ts, uint8_t mode = MODE_DRUM) {
-  p.bytes[0] = HAND_RIGHT;
+  p.bytes[0] = g_hand;
   p.bytes[1] = mode;
   p.bytes[2] = cls;
   p.bytes[3] = vel;
@@ -657,7 +665,7 @@ static void bleBegin() {
   Bluefruit.configPrphBandwidth(BANDWIDTH_MAX);
   Bluefruit.begin();
   Bluefruit.setTxPower(4);
-  Bluefruit.setName(BLE_DEVICE_NAME);
+  Bluefruit.setName(bleName());
   Bluefruit.Periph.setConnInterval(6, 12);   // 단위 1.25ms → 7.5~15ms
   Bluefruit.Periph.setConnectCallback(onConnect);
   Bluefruit.Periph.setDisconnectCallback(onDisconnect);
@@ -729,6 +737,53 @@ static void loadStickAxis() {
   }
 }
 
+static const char* bleName() { return g_hand == HAND_LEFT ? BLE_NAME_LEFT : BLE_NAME_RIGHT; }
+
+// 저장된 손 읽기 (setup에서 BLE 시작 전에). 없거나 이상하면 오른손.
+static void loadHand() {
+  InternalFS.begin();
+  Adafruit_LittleFS_Namespace::File f = InternalFS.open(HAND_FILE, Adafruit_LittleFS_Namespace::FILE_O_READ);
+  if (!f) return;
+  uint8_t h = 0xFF;
+  bool ok = f.read(&h, 1) == 1;
+  f.close();
+  if (ok && (h == HAND_RIGHT || h == HAND_LEFT)) g_hand = h;
+}
+
+static void saveHand() {
+  InternalFS.remove(HAND_FILE);
+  Adafruit_LittleFS_Namespace::File f = InternalFS.open(HAND_FILE, Adafruit_LittleFS_Namespace::FILE_O_WRITE);
+  if (!f) return;
+  f.write(&g_hand, 1);
+  f.close();
+}
+
+// 기기 정보 패킷 (웹이 손을 알아보는 데 씀). 옛 펌웨어는 이 패킷이 없으므로 웹은 BLE 이름으로도 판단한다.
+static void sendInfo() {
+  HitPacket p = {};
+  p.bytes[0] = PKT_INFO;
+  p.bytes[1] = g_hand;
+  p.bytes[2] = 1;
+  p.bytes[3] = g_mode;
+  if (g_hitQueue) xQueueSend(g_hitQueue, &p, 0);
+}
+
+// 손 바꾸기: 저장 → 정보 패킷 → 0.5초 뒤 다시 켬 (광고 이름은 BLE 시작 때만 정해져서)
+static void setHand(uint8_t h) {
+  if (h == g_hand) { sendInfo(); return; }
+  g_hand = h;
+  saveHand();
+  sendInfo();
+  g_rebootAtMs = millis() + 500;
+  if (!DEBUG_RAW) {
+    Serial.print(F("[CMD] 손 = "));
+    Serial.print(h == HAND_LEFT ? F("왼손") : F("오른손"));
+    Serial.print(F(" — 이름 "));
+    Serial.print(bleName());
+    Serial.println(F("로 다시 켭니다"));
+  }
+}
+
 static void saveStickAxis() {
   InternalFS.remove(AXIS_FILE);
   Adafruit_LittleFS_Namespace::File f = InternalFS.open(AXIS_FILE, Adafruit_LittleFS_Namespace::FILE_O_WRITE);
@@ -789,7 +844,8 @@ static void calibrateAxis() {
 
 static void printStatus() {
   if (DEBUG_RAW) return;
-  Serial.print(F("[STATUS] IMU="));     Serial.print(imuName());
+  Serial.print(F("[STATUS] hand="));    Serial.print(g_hand == HAND_LEFT ? 'L' : 'R');
+  Serial.print(F(" IMU="));             Serial.print(imuName());
   Serial.print(F(" BLE="));             Serial.print(Bluefruit.connected() ? F("연결") : F("대기"));
   Serial.print(F(" mode="));            Serial.print(g_mode == MODE_CONDUCT ? F("conduct") : F("drum"));
   Serial.print(F(" stream="));          Serial.print(g_streamMotion ? F("on") : F("off"));
@@ -837,6 +893,8 @@ static void printStatus() {
 //   k : 지휘 모드 (타격 대신 박을 보냄)   d : 드럼 모드 (기본)
 //   a : 축 맞추기 — 스틱 끝을 천장으로 세운 채 보내면 스틱 축을 다시 잰다 (그다음 c)
 //   1 · 2 · 3 : 드럼 간격 좁게(25°) · 보통(40°) · 넓게(55°)
+//   L · R : 이 스틱을 왼손 · 오른손으로 (저장 후 다시 켬, BLE 이름 AirBand-L · AirBand-R)
+//   i : 기기 정보 패킷(PKT_INFO) 보내기 — 웹이 손을 확인할 때
 //   ? : 상태 한 줄 출력 (시리얼)
 static void handleCommand(int c) {
   switch (c) {
@@ -855,6 +913,9 @@ static void handleCommand(int c) {
       if (!DEBUG_RAW) { Serial.print(F("[CMD] 드럼 간격 좌우 ")); Serial.print(z[0], 0); Serial.print(F("° 위 ")); Serial.print(z[1], 0); Serial.println('°'); }
       break;
     }
+    case 'L': case 'l': setHand(HAND_LEFT);     break;
+    case 'R': case 'r': setHand(HAND_RIGHT);    break;
+    case 'i': case 'I': sendInfo();             break;
     case '?':           printStatus();          break;
     default: break;     // 줄바꿈 등은 무시
   }
@@ -1054,7 +1115,8 @@ void setup() {
   Wire.begin();
   Wire.setClock(I2C_CLOCK_HZ);
 
-  if (!DEBUG_RAW) Serial.println(F("\n=== AirBand-R 2단계 (방향으로 드럼 고르기) ==="));
+  loadHand();
+  if (!DEBUG_RAW) { Serial.print(F("\n=== ")); Serial.print(bleName()); Serial.println(F(" (방향으로 드럼 고르기, 양손 공용) ===")); }
   if (recovered && !DEBUG_RAW) Serial.println(F("[I2C] 버스가 막혀 있어 풀었습니다 (SDA/SCL LOW → 클럭 9회 + STOP)"));
   i2cScan();
 
@@ -1102,8 +1164,8 @@ void setup() {
 
   if (!DEBUG_RAW) {
     Serial.print(F("[BLE] 광고 시작: "));
-    Serial.println(BLE_DEVICE_NAME);
-    Serial.println(F("[CMD] a=축 맞추기(스틱 세우고)  c=정면 맞추기  m/x=모션 스트림 켜기/끄기  k/d=지휘/드럼  ?=상태"));
+    Serial.println(bleName());
+    Serial.println(F("[CMD] a=축 맞추기(스틱 세우고)  c=정면 맞추기  m/x=모션 스트림 켜기/끄기  k/d=지휘/드럼  L/R=왼손/오른손  ?=상태"));
   }
 
   g_nextSampleUs = micros();
@@ -1184,6 +1246,7 @@ void loop() {
   pollButtons();
 #endif
   pollCommands();
+  if (g_rebootAtMs && (int32_t)(millis() - g_rebootAtMs) >= 0) NVIC_SystemReset();   // 손 바꾼 뒤
   uint32_t nowUs = micros();
   if (g_ledOffMs && (int32_t)(millis() - g_ledOffMs) >= 0) {
     digitalWrite(PIN_STATUS_LED, !LED_STATE_ON);

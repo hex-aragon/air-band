@@ -233,6 +233,17 @@ function handList(): HTMLElement {
       togglePop(true);
     });
     box.append(swap);
+    // 보드에 저장된 손이 화면의 손과 다르면(또는 아직 모르면) 보드에 저장하라고 권한다 — 다음부터 연결 순서와 상관없이 같은 손
+    const unsaved = list.filter((s) => s.boardHand !== s.hand);
+    if (unsaved.length) {
+      const save = el('button', 'ab-item', `<b>💾 이 손 설정을 보드에 저장</b><small>${unsaved.map((s) => HAND_NAME[s.hand]).join(' · ')} 보드가 잠깐 다시 켜지고 자동으로 다시 붙어요 (새 펌웨어 필요)</small>`);
+      save.addEventListener('click', () => {
+        conn?.saveHandsToBoards();
+        pop.hidden = true;
+        toast('💾 보드에 손을 저장했어요 — 보드가 다시 켜지는 동안 2~3초 기다려 주세요');
+      });
+      box.append(save);
+    }
   }
   if (list.length < MAX_STICKS) {
     const add = el('button', 'ab-item add', `<b>➕ 두 번째 스틱 연결 (${HAND_NAME[list.length ? 1 - list[0].hand : 0]})</b><small>두 번째 보드 전원을 켜고, 목록에서 아직 연결 안 된 AirBand를 고르세요</small>`) as HTMLButtonElement;

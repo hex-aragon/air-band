@@ -15,15 +15,19 @@ export const NUS_SERVICE = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
 export const NUS_TX = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'; // 보드 → 브라우저 (notify)
 export const NUS_RX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e'; // 브라우저 → 보드 (write, 한 글자 명령)
 export const DEVICE_NAME = 'AirBand-R';
+/** 명령 L로 왼손을 저장한 보드의 이름 (펌웨어 BLE_NAME_LEFT) */
+export const DEVICE_NAME_LEFT = 'AirBand-L';
 
 export const PACKET_SIZE = 8;
 /** 0번 바이트가 이 값이면 모션 패킷 (타격 패킷의 0번 바이트 hand는 0/1) — 펌웨어 PKT_MOTION과 같음 */
 export const PKT_MOTION = 0x80;
 /** 축 맞추기 결과 패킷 — 펌웨어 PKT_AXIS. [1] 1=성공 [2..7] 축 x,y,z ×10000 (int16) */
 export const PKT_AXIS = 0x81;
+/** 기기 정보 패킷 — 펌웨어 PKT_INFO (명령 i · L · R의 답). [1] hand 0/1 [2] 형식 버전 [3] mode */
+export const PKT_INFO = 0x82;
 
 /** 보드에 보내는 한 글자 명령 (펌웨어 handleCommand와 같음) */
-export const CMD = { recenter: 'c', axis: 'a', motionOn: 'm', motionOff: 'x', conduct: 'k', drum: 'd' } as const;
+export const CMD = { recenter: 'c', axis: 'a', motionOn: 'm', motionOff: 'x', conduct: 'k', drum: 'd', saveLeft: 'L', saveRight: 'R', info: 'i' } as const;
 
 /** 축 맞추기 결과 */
 export interface AxisResult {
@@ -136,6 +140,8 @@ interface Board {
   writeChain: Promise<void>;
   /** (수신 시각 - 보드 시각)의 최솟값 = 이 보드 시계 → 페이지 시계 변환값 */
   minOffset: number;
+  /** 보드가 정보 패킷으로 알려 준 저장된 손 (옛 펌웨어면 undefined) */
+  boardHand?: number;
   onNotify: (ev: Event) => void;
   onDisconnect: () => void;
 }
@@ -145,11 +151,13 @@ export interface StickInfo {
   hand: number;
   name: string;
   ready: boolean;
+  /** 보드에 저장된 손 (명령 L / R). 옛 펌웨어라 모르면 undefined. hand와 다르면 "보드에 저장"을 권한다 */
+  boardHand?: number;
 }
 
 // [설명] 스틱 두 개 (2026-11)
 //   보드마다 따로 BLE 연결을 하나씩 만든다(Board). 두 보드는 펌웨어가 같아서 패킷의 hand 바이트가 둘 다 0이므로,
-//   "몇 번째로 연결했나"로 손을 정한다: 처음 = 오른손, 두 번째 = 왼손. 바꾸기(swapHands)도 된다.
+//   (옛 펌웨어 기준) "몇 번째로 연결했나"로 손을 정한다: 처음 = 오른손, 두 번째 = 왼손. 바꾸기(swapHands)도 된다.
 //   한 번 정한 손은 기기 id로 브라우저에 저장해서, 다음에 다시 연결해도 같은 손이 된다.
 //   두 보드의 millis()는 서로 다른 시계라 그대로 섞으면 판정이 틀어진다. 그래서 보드마다
 //   "가장 빨리 도착한 패킷의 (수신 시각 - 보드 시각)"을 기억해 boardMs를 페이지 시계(performance.now) 쪽으로 옮겨서 넘긴다.
@@ -188,7 +196,7 @@ export class AirBandConnection {
   get sticks(): StickInfo[] {
     return this.boards
       // 두 보드 이름이 같아서(AirBand-R) 기기 id 끝 4글자를 붙여 구별한다
-      .map((b) => ({ hand: b.hand, name: `${b.device.name ?? DEVICE_NAME} · #${b.device.id.replace(/[^A-Za-z0-9]/g, '').slice(-4)}`, ready: b.ready }))
+      .map((b) => ({ hand: b.hand, name: `${b.device.name ?? DEVICE_NAME} · #${b.device.id.replace(/[^A-Za-z0-9]/g, '').slice(-4)}`, ready: b.ready, boardHand: b.boardHand }))
       .sort((a, b) => a.hand - b.hand);
   }
   /** 실제로 데이터를 받는 스틱 수 (폰이면 1) */
@@ -212,7 +220,7 @@ export class AirBandConnection {
     try {
       const device = await navigator.bluetooth.requestDevice({
         // 이름은 스캔 응답에 들어 있음. 이름 또는 NUS 서비스 UUID 중 하나로 찾는다.
-        filters: [{ name: DEVICE_NAME }, { services: [NUS_SERVICE] }],
+        filters: [{ name: DEVICE_NAME }, { name: DEVICE_NAME_LEFT }, { services: [NUS_SERVICE] }],
         optionalServices: [NUS_SERVICE, 'battery_service'],
       });
       if (this.boards.some((b) => b.device.id === device.id)) {
@@ -220,7 +228,9 @@ export class AirBandConnection {
       }
       const used = new Set(this.boards.map((b) => b.hand));
       const saved = loadHands()[device.id];
-      const hand = saved !== undefined && !used.has(saved) ? saved : [0, 1].find((h) => !used.has(h))!;
+      // 보드 이름이 AirBand-L이면 (명령 L로 저장한 보드) 왼손이 먼저. 그다음 이 브라우저에 기억한 손, 그다음 빈 손
+      const named = device.name === DEVICE_NAME_LEFT ? 1 : undefined;
+      const hand = [named, saved].find((h) => h !== undefined && !used.has(h)) ?? [0, 1].find((h) => !used.has(h))!;
       board = this.makeBoard(device, hand);
       this.boards.push(board);
       saveHand(device.id, hand);
@@ -261,6 +271,7 @@ export class AirBandConnection {
     b.ready = true;
     b.minOffset = Infinity; // 다시 붙으면 보드가 재부팅됐을 수도 있으니 시계 변환을 새로
     this.emitState('connected');
+    void this.write(b, CMD.info); // 새 펌웨어는 저장된 손을 PKT_INFO로 답한다 (옛 펌웨어는 무시)
     void this.readBattery(server);
   }
 
@@ -292,6 +303,35 @@ export class AirBandConnection {
     else for (const b of this.boards) b.hand = 1 - b.hand;
     for (const b of this.boards) saveHand(b.device.id, b.hand);
     this.emitState('connected');
+  }
+
+  /**
+   * 지금 화면의 손을 보드에 저장한다 (명령 L / R). 보드는 저장 후 0.5초 뒤 다시 켜지고(BLE 이름이 바뀜),
+   * 연결은 자동으로 다시 붙는다. 다음부터는 어느 브라우저 · 어느 순서로 연결해도 같은 손이 된다.
+   */
+  saveHandsToBoards(): void {
+    for (const b of this.boards) {
+      if (b.boardHand === b.hand) continue;
+      void this.write(b, b.hand === 1 ? CMD.saveLeft : CMD.saveRight);
+    }
+  }
+
+  // 보드가 알려 준 손 반영. 그 손 칸을 다른 보드가 쓰고 있으면:
+  //   그 보드의 손이 보드 저장값이 아니면(연결 순서로 정한 것) 서로 바꾸고, 둘 다 보드 저장값이면(둘 다 R 등) 그대로 둔다.
+  private applyBoardHand(b: Board, h: number): void {
+    b.boardHand = h;
+    if (h !== 0 && h !== 1) return;
+    if (b.hand !== h) {
+      const other = this.boards.find((x) => x !== b && x.hand === h);
+      if (!other) b.hand = h;
+      else if (other.boardHand !== h) {
+        other.hand = b.hand;
+        b.hand = h;
+        saveHand(other.device.id, other.hand);
+      }
+      saveHand(b.device.id, b.hand);
+    }
+    this.emitState(this.boards.some((x) => x.ready) ? 'connected' : 'disconnected');
   }
 
   /** 폰 단독 모드인지 */
@@ -412,6 +452,7 @@ export class AirBandConnection {
     }
     for (const m of parseMotions(dv, receivedAt)) this.onMotion({ ...m, hand: b.hand });
     for (let off = 0; off + PACKET_SIZE <= dv.byteLength; off += PACKET_SIZE) {
+      if (dv.getUint8(off) === PKT_INFO) this.applyBoardHand(b, dv.getUint8(off + 1));
       if (dv.getUint8(off) !== PKT_AXIS) continue;
       const v = (k: number) => dv.getInt16(off + 2 + k * 2, true) / 10000;
       this.onAxis({ ok: dv.getUint8(off + 1) === 1, axis: [v(0), v(1), v(2)], hand: b.hand });
