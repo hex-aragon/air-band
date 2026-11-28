@@ -325,6 +325,7 @@ static airband::ZoneConfig ZONES = { ZONE_LEFT_DEG, ZONE_RIGHT_DEG, ZONE_UP_DEG 
 static Vec3         g_stickAxis = STICK_AXIS; // 지금 쓰는 스틱 끝 축 (플래시에 저장된 값이 있으면 그것)
 static const char*  AXIS_FILE = "/airband_axis.bin";
 static const char*  HAND_FILE = "/airband_hand.bin";
+static bool         g_axisSaved = false;     // 플래시에 축 맞추기 값이 있는지 (웹이 축 맞추기 단계를 건너뛸지 판단)
 static uint8_t      g_hand = HAND_RIGHT;      // 플래시에 저장된 손 (setup에서 읽음)
 static uint32_t     g_rebootAtMs = 0;         // 0이 아니면 이 시각에 다시 켬 (손 바꾼 뒤 BLE 이름 적용)
 static bool         g_orientReady = false;   // 부팅 보정을 마치고 방향 추정을 시작했는지
@@ -730,6 +731,7 @@ static void loadStickAxis() {
   float n = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
   if (!ok || fabsf(n - 1.0f) > 0.05f) return;
   g_stickAxis = v;
+  g_axisSaved = true;
   if (!DEBUG_RAW) {
     Serial.print(F("[AXIS] 저장된 스틱 축 사용 ("));
     Serial.print(v.x, 2); Serial.print(','); Serial.print(v.y, 2); Serial.print(','); Serial.print(v.z, 2);
@@ -765,6 +767,7 @@ static void sendInfo() {
   p.bytes[1] = g_hand;
   p.bytes[2] = 1;
   p.bytes[3] = g_mode;
+  p.bytes[4] = g_axisSaved ? 1 : 0;   // 형식 1에 추가: 축 맞추기 저장 여부 (옛 웹은 무시)
   if (g_hitQueue) xQueueSend(g_hitQueue, &p, 0);
 }
 
@@ -817,6 +820,7 @@ static void calibrateAxis() {
       g_stickAxis = { m.x / mn, m.y / mn, m.z / mn };
       g_orient.setAxis(g_stickAxis);
       saveStickAxis();
+      g_axisSaved = true;
     }
   }
   if (!DEBUG_RAW) {
@@ -894,7 +898,10 @@ static void printStatus() {
 //   a : 축 맞추기 — 스틱 끝을 천장으로 세운 채 보내면 스틱 축을 다시 잰다 (그다음 c)
 //   1 · 2 · 3 : 드럼 간격 좁게(25°) · 보통(40°) · 넓게(55°)
 //   L · R : 이 스틱을 왼손 · 오른손으로 (저장 후 다시 켬, BLE 이름 AirBand-L · AirBand-R)
-//   i : 기기 정보 패킷(PKT_INFO) 보내기 — 웹이 손을 확인할 때
+//   i : 기기 정보 패킷(PKT_INFO) 보내기 — 웹이 손을 확인할 때 ([4] = 축 저장 여부)
+//   < · > : 좌우 기준 1° 옮기기 (< = 지금 방향을 1° 더 왼쪽으로 읽음, > = 오른쪽)
+//   ^ · _ : 위아래 기준 1° 옮기기 (^ = 1° 더 위로 읽음)
+//     웹이 연주가 끝나면 "어느 드럼을 노렸는데 실제로는 몇 ° 빗나갔나"를 재서 이 명령을 여러 번 보낸다
 //   ? : 상태 한 줄 출력 (시리얼)
 static void handleCommand(int c) {
   switch (c) {
@@ -916,6 +923,10 @@ static void handleCommand(int c) {
     case 'L': case 'l': setHand(HAND_LEFT);     break;
     case 'R': case 'r': setHand(HAND_RIGHT);    break;
     case 'i': case 'I': sendInfo();             break;
+    case '<':           g_orient.nudge(+1.0f, 0);   break;
+    case '>':           g_orient.nudge(-1.0f, 0);   break;
+    case '^':           g_orient.nudge(0, +1.0f);   break;
+    case '_':           g_orient.nudge(0, -1.0f);   break;
     case '?':           printStatus();          break;
     default: break;     // 줄바꿈 등은 무시
   }

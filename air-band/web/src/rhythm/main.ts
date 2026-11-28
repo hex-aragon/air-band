@@ -29,7 +29,9 @@
 //   getOutputTimestamp()는 "지금 스피커로 나가는 소리의 오디오 시각 ↔ performance 시각" 쌍을 알려 준다.
 //   이걸로 변환하면 가이드 소리가 스피커에서 실제로 들리는 순간을 노트가 판정선에 닿는 순간에 맞출 수 있다.
 
-import { mountHeader, attachStick, calibrate, stickConnected } from '../ui/header';
+import { mountHeader, attachStick, calibrate, stickConnected, toast } from '../ui/header';
+import { AimFix } from '../aimfix';
+import { ZONE_DEG } from '../motion';
 mountHeader('rhythm');
 
 import { AirBandConnection, CMD, HAND_NAME } from '../ble';
@@ -417,6 +419,7 @@ function startGame(continueMs?: number): void {
   }
   // 킥 자동: 킥 노트는 판정에서 빼고, 연습곡이면 그 자리에 킥 소리를 대신 낸다 (내 노래는 음악에 킥이 이미 있음)
   const kicks = settings.autoKick ? chart.notes.filter((n) => n.lane === KICK) : [];
+  aimFix.reset();
   game = new RhythmGame(settings.autoKick ? chart.notes.filter((n) => n.lane !== KICK) : chart.notes);
   popups.length = 0;
   events = [];
@@ -562,6 +565,21 @@ function finishSong(): void {
   }
   showResult();
   setState('result');
+  // 스틱 방향이 한쪽으로 밀려 있었으면 보드 기준을 고친다 (다음 곡부터 적용)
+  if (!conn.isPhone) {
+    const fixed = aimFix.apply(conn);
+    if (fixed.length) {
+      const names = ['오른손', '왼손'];
+      const two = conn.stickCount >= 2;
+      toast(
+        '🎯 ' +
+          fixed
+            .map((f) => `${two ? names[f.hand] + ' ' : ''}스틱이 ${Math.abs(f.deg)}° ${f.deg > 0 ? '왼쪽' : '오른쪽'}으로 밀려 있어서 고쳤어요`)
+            .join(' · ') +
+          ' — 다음 곡부터 더 정확해요',
+      );
+    }
+  }
 }
 
 function stopMedia(): void {
@@ -632,7 +650,11 @@ function setState(s: State): void {
  * 모든 입력이 모이는 곳.
  * @param perfTime 친 순간의 performance.now() 값 (BLE는 수신 시각, 키보드·터치는 이벤트 시각)
  */
-function onInput(cls: number, perfTime: number, velocity = INPUT_VELOCITY, hand = 0): void {
+/** 연주가 끝나면 스틱 좌우 오차를 고친다 (aimfix.ts) */
+const aimFix = new AimFix();
+
+/** sensor = 스틱(보드 · 폰) 타격이면 true. 키보드 · 화면 터치는 방향 오차 계산에 안 씀 */
+function onInput(cls: number, perfTime: number, velocity = INPUT_VELOCITY, hand = 0, sensor = false): void {
   if (cls < 0 || cls >= DRUMS) return;
   if (tapping) {
     addTap(perfTime);
@@ -648,6 +670,7 @@ function onInput(cls: number, perfTime: number, velocity = INPUT_VELOCITY, hand 
   const t = perfTime - songStart - settings.offsetMs;
   trail.hit(perfTime - songStart, cls, velocity);
   const r = game.hit(cls, t);
+  if (sensor) aimFix.observe(hand, r ? cls : game.pendingNear(t)?.lane, performance.now(), ZONE_DEG.left * 1.2);
   if (r) {
     popups.push({ lane: cls, judgement: r.judgement, at: now, delta: r.delta });
     showJudge(r.judgement, r.delta);
@@ -691,10 +714,11 @@ function directionHint(hit: number, want: number): string {
 conn.onHit = (e) => {
   const offset = e.receivedAt - e.boardMs;
   if (offset < minOffset) minOffset = offset;
-  onInput(e.cls, e.boardMs + minOffset, e.velocity, e.hand);
+  onInput(e.cls, e.boardMs + minOffset, e.velocity, e.hand, true);
 };
 conn.onMotion = (m) => {
   const hand = m.hand ?? 0;
+  aimFix.motion(m);
   // 연주 영상의 빛 궤적은 오른손(첫) 스틱 하나로 그린다
   if (state === 'play' && hand === 0) trail.motion(m.receivedAt - songStart, m.headingDeg, m.elevationDeg);
   aimByHand[hand] = m.zone;

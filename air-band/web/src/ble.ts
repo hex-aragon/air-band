@@ -27,7 +27,7 @@ export const PKT_AXIS = 0x81;
 export const PKT_INFO = 0x82;
 
 /** 보드에 보내는 한 글자 명령 (펌웨어 handleCommand와 같음) */
-export const CMD = { recenter: 'c', axis: 'a', motionOn: 'm', motionOff: 'x', conduct: 'k', drum: 'd', saveLeft: 'L', saveRight: 'R', info: 'i' } as const;
+export const CMD = { recenter: 'c', axis: 'a', motionOn: 'm', motionOff: 'x', conduct: 'k', drum: 'd', saveLeft: 'L', saveRight: 'R', info: 'i', nudgeLeft: '<', nudgeRight: '>', nudgeUp: '^', nudgeDown: '_' } as const;
 
 /** 축 맞추기 결과 */
 export interface AxisResult {
@@ -142,6 +142,8 @@ interface Board {
   minOffset: number;
   /** 보드가 정보 패킷으로 알려 준 저장된 손 (옛 펌웨어면 undefined) */
   boardHand?: number;
+  /** 보드에 축 맞추기 값이 저장돼 있는지 (정보 패킷 [4], 2026-11-29 펌웨어부터) */
+  axisSaved?: boolean;
   onNotify: (ev: Event) => void;
   onDisconnect: () => void;
 }
@@ -153,6 +155,8 @@ export interface StickInfo {
   ready: boolean;
   /** 보드에 저장된 손 (명령 L / R). 옛 펌웨어라 모르면 undefined. hand와 다르면 "보드에 저장"을 권한다 */
   boardHand?: number;
+  /** 보드에 축 맞추기 값이 저장돼 있으면 true → 맞추기 안내가 축 단계를 건너뛴다 */
+  axisSaved?: boolean;
 }
 
 // [설명] 스틱 두 개 (2026-11)
@@ -223,7 +227,7 @@ export class AirBandConnection {
   get sticks(): StickInfo[] {
     return this.boards
       // 두 보드 이름이 같아서(AirBand-R) 기기 id 끝 4글자를 붙여 구별한다
-      .map((b) => ({ hand: b.hand, name: `${b.device.name ?? DEVICE_NAME} · #${b.device.id.replace(/[^A-Za-z0-9]/g, '').slice(-4)}`, ready: b.ready, boardHand: b.boardHand }))
+      .map((b) => ({ hand: b.hand, name: `${b.device.name ?? DEVICE_NAME} · #${b.device.id.replace(/[^A-Za-z0-9]/g, '').slice(-4)}`, ready: b.ready, boardHand: b.boardHand, axisSaved: b.axisSaved }))
       .sort((a, b) => a.hand - b.hand);
   }
   /** 실제로 데이터를 받는 스틱 수 (폰이면 1) */
@@ -548,9 +552,13 @@ export class AirBandConnection {
     }
     for (const m of parseMotions(dv, receivedAt)) this.onMotion({ ...m, hand: b.hand });
     for (let off = 0; off + PACKET_SIZE <= dv.byteLength; off += PACKET_SIZE) {
-      if (dv.getUint8(off) === PKT_INFO) this.applyBoardHand(b, dv.getUint8(off + 1));
+      if (dv.getUint8(off) === PKT_INFO) {
+        b.axisSaved = dv.getUint8(off + 4) === 1;
+        this.applyBoardHand(b, dv.getUint8(off + 1));
+      }
       if (dv.getUint8(off) !== PKT_AXIS) continue;
       const v = (k: number) => dv.getInt16(off + 2 + k * 2, true) / 10000;
+      if (dv.getUint8(off + 1) === 1) b.axisSaved = true;
       this.onAxis({ ok: dv.getUint8(off + 1) === 1, axis: [v(0), v(1), v(2)], hand: b.hand });
     }
   }

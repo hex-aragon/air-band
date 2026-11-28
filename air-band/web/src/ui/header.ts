@@ -389,8 +389,14 @@ function closeWizard(): void {
   dlg = null;
 }
 
+/** 축 단계를 건너뛰었는지 (모든 스틱이 보드에 축을 저장해 둔 경우) */
+let axisSkipped = false;
 function openWizard(s: number): void {
   closeWizard();
+  // 축은 스틱을 다시 붙이지 않는 한 그대로라 보드에 저장해 둔다 → 저장돼 있으면 정면 맞추기부터
+  const list = conn?.sticks ?? [];
+  axisSkipped = s === 1 && list.length > 0 && list.every((x) => x.axisSaved);
+  if (axisSkipped) s = 2;
   step = s;
   triedCls.clear();
   triedHands.clear();
@@ -420,6 +426,7 @@ function renderWizard(extra?: { count?: number; result?: 'ok' | 'fail' }): void 
     body = `
       <div class="ab-ill ab-ill-front"><div class="screen">💻</div><div class="stick"></div></div>
       <h3>② 정면 맞추기</h3>
+      ${axisSkipped ? `<p class="ab-small">✓ 축은 보드에 저장돼 있어서 건너뛰었어요 · <button class="ab-mini" data-act="axisagain">축 다시 맞추기</button></p>` : ''}
       <p>${two ? `<b>두 ${n} 모두</b> ` : `${n}을 `}<b>화면(노트북) 쪽</b>으로 겨누고 가만히 드세요.<br />${opts.kind === 'baton' ? '그 방향이 오케스트라 가운데가 됩니다.' : opts.kind === 'sword' ? '그 방향이 <b>정면</b>(몬스터가 오는 쪽)이 됩니다.' : '그 방향이 <b>스네어</b>(정면 북)가 됩니다.'}</p>`;
     actions = `<button class="ghost" data-act="back">이전</button><button class="primary" data-act="center">시작 (2초)</button>`;
   } else {
@@ -462,6 +469,10 @@ function act(a: string): void {
     return renderWizard();
   }
   if (a === 'skip') return go(2);
+  if (a === 'axisagain') {
+    axisSkipped = false;
+    return go(1);
+  }
   if (a === 'back') return go(1);
   if (a === 'axis') {
     countdown(3, () => {
