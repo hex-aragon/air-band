@@ -32,7 +32,8 @@
 import { mountHeader, attachStick, calibrate, stickConnected } from '../ui/header';
 mountHeader('rhythm');
 
-import { AirBandConnection, CMD } from '../ble';
+import { CMD } from '../ble';
+import { StickHub } from '../sticks';
 import { DrumAudio } from '../audio';
 import { RhythmGame, WINDOW_MS, POINTS, type Judgement } from './game';
 import { SONGS, POP_SONGS, buildChart, type Chart, type Song, type PopSong } from './charts';
@@ -197,7 +198,7 @@ let aimAt = -Infinity;
 let minOffset = Infinity; // BLE 지터 제거용 (수신 시각 - 보드 시각)의 최솟값
 
 const audio = new DrumAudio();
-const conn = new AirBandConnection();
+const conn = new StickHub();
 const canvas = $<HTMLCanvasElement>('game');
 const ctx2d = canvas.getContext('2d')!;
 const kitCanvas = $<HTMLCanvasElement>('kit');
@@ -420,7 +421,7 @@ function setState(s: State): void {
  * 모든 입력이 모이는 곳.
  * @param perfTime 친 순간의 performance.now() 값 (BLE는 수신 시각, 키보드·터치는 이벤트 시각)
  */
-function onInput(cls: number, perfTime: number, velocity = INPUT_VELOCITY): void {
+function onInput(cls: number, perfTime: number, velocity = INPUT_VELOCITY, hand = 0): void {
   if (cls < 0 || cls >= DRUMS) return;
   if (tapping) {
     addTap(perfTime);
@@ -428,7 +429,7 @@ function onInput(cls: number, perfTime: number, velocity = INPUT_VELOCITY): void
   }
   void audio.resume();
   audio.play(cls, velocity);
-  scene.hit(cls, velocity);
+  scene.hit(cls, velocity, hand);
   const now = performance.now();
   drumFlash[cls] = now;
 
@@ -479,13 +480,14 @@ function directionHint(hit: number, want: number): string {
 conn.onHit = (e) => {
   const offset = e.receivedAt - e.boardMs;
   if (offset < minOffset) minOffset = offset;
-  onInput(e.cls, e.boardMs + minOffset, e.velocity);
+  onInput(e.cls, e.boardMs + minOffset, e.velocity, e.hand);
 };
 conn.onMotion = (m) => {
+  scene.setAim({ h: m.headingDeg, e: m.elevationDeg }, m.zone, m.hand); // 화면 속 스틱은 손마다
+  if (m.hand !== conn.primaryHand) return; // 방향 힌트 · 영상 궤적은 한 손(오른손 먼저)만. 타격은 양손 다 판정
   if (state === 'play') trail.motion(m.receivedAt - songStart, m.headingDeg, m.elevationDeg);
   aimCls = m.zone;
   aimAt = m.receivedAt;
-  scene.setAim({ h: m.headingDeg, e: m.elevationDeg }, m.zone);
 };
 
 window.addEventListener('keydown', (ev) => {

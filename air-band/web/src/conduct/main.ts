@@ -13,7 +13,8 @@
 import { mountHeader, attachStick, calibrate } from '../ui/header';
 mountHeader('conduct');
 
-import { AirBandConnection, CMD, webBluetoothSupport, type HitEvent, type MotionEvent } from '../ble';
+import { CMD, webBluetoothSupport, type HitEvent, type MotionEvent } from '../ble';
+import { StickHub } from '../sticks';
 import { FixedTempo, TempoFollower, type Clock } from './follower';
 import { ConductPlayer } from './player';
 import { barOf, beatInBar, type Score } from './score';
@@ -24,7 +25,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 
 type Mode = 'practice' | 'live';
 let score: Score = SONGS[0];
-const conn = new AirBandConnection();
+const conn = new StickHub();
 const player = new ConductPlayer();
 let scoreView = new ScoreView(score);
 
@@ -156,6 +157,7 @@ function showJudge(text: string, color: string): void {
 // 센서
 // ---------------------------------------------------------------------------
 conn.onHit = (e: HitEvent) => {
+  if (e.hand !== conn.primaryHand) return; // 박은 지휘봉 한 개(오른손 먼저)만
   if (e.mode !== 1) {
     // 지휘 모드를 모르는 예전 펌웨어 — 타격이 온다
     if (!warnedDrum) {
@@ -169,6 +171,7 @@ conn.onHit = (e: HitEvent) => {
 };
 
 conn.onMotion = (m: MotionEvent) => {
+  if (m.hand !== conn.primaryHand) return;
   aim = { h: m.headingDeg, e: m.elevationDeg };
   aimAt = m.receivedAt;
   motionLog.push({ t: m.receivedAt, h: m.headingDeg, e: m.elevationDeg });

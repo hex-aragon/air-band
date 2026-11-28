@@ -11,7 +11,8 @@
 import { mountHeader, attachStick, calibrate } from '../ui/header';
 mountHeader('tinyml');
 
-import { AirBandConnection, CMD, webBluetoothSupport, type MotionEvent } from '../ble';
+import { CMD, webBluetoothSupport, type MotionEvent } from '../ble';
+import { StickHub } from '../sticks';
 import { DrumAudio } from '../audio';
 import {
   FEATURE_HZ,
@@ -47,7 +48,7 @@ const STORE_SAMPLES = 'airband.tinyml.samples';
 const STORE_MODEL = 'airband.tinyml.model';
 
 const audio = new DrumAudio();
-const conn = new AirBandConnection();
+const conn = new StickHub();
 
 // 예전 형식(방향만 2값 × 6 = 12개)으로 저장된 샘플 · 모델은 입력 개수가 달라 버린다
 const storedSamples = load<Sample[]>(STORE_SAMPLES, []);
@@ -131,6 +132,7 @@ window.addEventListener('keydown', (ev) => {
 });
 
 conn.onMotion = (m: MotionEvent) => {
+  if (m.hand !== conn.primaryHand) return; // 학습 데이터는 한 손(오른손 먼저)만 — 손마다 움직임 모양이 다름
   lastMotionAt = m.receivedAt;
   motionBuf.push({ h: m.headingDeg, e: m.elevationDeg, g: m.accelG, t: m.receivedAt });
   while (motionBuf.length && m.receivedAt - motionBuf[0].t > 800) motionBuf.shift();
@@ -150,6 +152,7 @@ function windowBefore(t: number): { x: number[]; maxG: number } | null {
 }
 
 conn.onHit = (e) => {
+  if (e.hand !== conn.primaryHand) return;
   audio.play(e.cls, e.velocity);
   if (e.cls === 1) return; // 킥(버튼 2)은 모델 대상이 아님
   const w = windowBefore(e.receivedAt);

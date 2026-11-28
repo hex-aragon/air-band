@@ -269,3 +269,13 @@ body.ab-app {
   .ab-stick-btn { padding: 7px 11px; font-size: 14px; }
   .ab-chips { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* 스틱 2개: 손별 줄 */
+.ab-sticks { display: grid; gap: 6px; }
+.ab-sticks:empty { display: none; }
+.ab-stick-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: #1b1f2c; border: 1px solid #262b3c; font-size: 13px; }
+.ab-stick-row .hand-dot { width: 10px; height: 10px; border-radius: 50%; background: hsl(var(--hh), 90%, 60%); box-shadow: 0 0 8px hsl(var(--hh), 90%, 55%); flex: none; }
+.ab-stick-row b { color: hsl(var(--hh), 90%, 70%); flex: none; }
+.ab-stick-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ab-dim); }
+.ab-mini { flex: none; font: inherit; font-size: 12px; padding: 4px 9px; border-radius: 8px; border: 1px solid #3a4160; background: transparent; color: #ff9d9d; cursor: pointer; }
+.ab-mini:hover { background: #2a1f26; }

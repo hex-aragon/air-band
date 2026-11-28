@@ -11,9 +11,15 @@
 //   1) 페이지 맨 처음에 mountHeader('kit') — 위 메뉴를 그리고, 예전 페이지 코드가 찾는 버튼(#connect · #phone · #status)을
 //      숨겨서 만들어 둔다. 페이지의 연결 코드는 그대로 두고, 보이는 메뉴가 그 숨은 버튼을 눌러 준다.
 //   2) 페이지가 conn.onState 등을 다 정한 뒤 attachStick(conn, {...}) — 그 콜백들을 감싸서 메뉴 · 안내도 같이 갱신한다.
+//
+// [설명] 스틱 2개 (오른손 · 왼손, sticks.ts의 StickHub)
+//   첫 스틱은 지금처럼 페이지의 숨은 #connect 버튼으로 연결한다(오디오 켜기 등). 두 번째 스틱은 팝업의
+//   "➕ 왼손 스틱 연결"이 허브에 바로 연결한다. 축 맞추기는 스틱마다 따로(세운 스틱만 재야 해서),
+//   정면 맞추기는 두 스틱을 같이 화면 쪽으로 겨눈 채 한 번에.
 
 import './header.css';
-import { CMD, webBluetoothSupport, type AirBandConnection, type ConnState } from '../ble';
+import { CMD, webBluetoothSupport, type AxisResult, type ConnState } from '../ble';
+import { HAND_HUE, HAND_L, HAND_NAME, HAND_R, type Hand, type StickHub, type StickInfo } from '../sticks';
 import { ZONE_PRESETS, getZoneWidth, setZoneWidth, type ZoneWidth } from '../motion';
 import { DRUM_INFO } from '../drums';
 
@@ -111,17 +117,21 @@ interface StickOpts {
   /** 처음 연결하면 맞추기 안내를 자동으로 열지 */
   autoWizard?: boolean;
 }
-let conn: AirBandConnection | null = null;
+let conn: StickHub | null = null;
+let sticks: StickInfo[] = [];
+/** 연결된 적 있고 아직 목록에 있는 손 (새 스틱인지 가리기) */
+const seenHands = new Set<Hand>();
+/** 축 맞추기 안내가 지금 재는 손 (스틱 2개일 때) · 남은 손 */
+let axisQueue: Hand[] = [];
 let opts: Required<StickOpts> = { kind: 'stick', zones: true, autoWizard: true };
 let state: ConnState = 'disconnected';
-let detail = '';
 const noun = () => (opts.kind === 'baton' ? '지휘봉' : '스틱');
 
 function renderStickBtn(s: ConnState): void {
   stickBtn.dataset.state = s;
   stickBtn.innerHTML =
     s === 'connected'
-      ? `<i class="dot"></i>${noun()} 연결됨 <span class="car">▾</span>`
+      ? `<i class="dot"></i>${noun()} ${conn && conn.connectedCount > 1 ? '2개 ' : ''}연결됨 <span class="car">▾</span>`
       : s === 'connecting'
         ? `<i class="dot"></i>연결 중…`
         : `<i class="dot"></i>${noun()} 연결`;
@@ -135,7 +145,8 @@ function togglePop(force?: boolean): void {
   }
   pop.innerHTML = '';
   if (state === 'connected') {
-    pop.append(el('div', 'ab-pop-title', `✅ ${detail || noun() + ' 연결됨'}`));
+    pop.append(el('div', 'ab-pop-title', `✅ ${noun()} 연결됨`));
+    pop.append(stickRows());
     const cal = el('button', 'ab-item', `<b>🎯 ${noun()} 맞추기</b><small>방향이 안 맞을 때 · 축 · 정면 다시</small>`);
     cal.addEventListener('click', () => {
       pop.hidden = true;
@@ -143,7 +154,7 @@ function togglePop(force?: boolean): void {
     });
     pop.append(cal);
     if (opts.zones) pop.append(zoneControl());
-    const off = el('button', 'ab-item danger', `<b>연결 끊기</b>`);
+    const off = el('button', 'ab-item danger', `<b>${conn && conn.connectedCount > 1 ? '모두 ' : ''}연결 끊기</b>`);
     off.addEventListener('click', () => {
       pop.hidden = true;
       clickCompat('connect');
@@ -152,7 +163,7 @@ function togglePop(force?: boolean): void {
   } else {
     const bt = webBluetoothSupport();
     pop.append(el('div', 'ab-pop-title', `무엇으로 칠까요?`));
-    const board = el('button', 'ab-item', `<b>🥢 누코드 ${noun()}</b><small>블루투스로 AirBand-R 연결 (PC · 안드로이드 크롬)</small>`) as HTMLButtonElement;
+    const board = el('button', 'ab-item', `<b>🥢 누코드 ${noun()}</b><small>블루투스로 AirBand-R · AirBand-L 연결 (PC · 안드로이드 크롬)</small>`) as HTMLButtonElement;
     board.disabled = !bt.ok;
     board.addEventListener('click', () => {
       pop.hidden = true;
@@ -168,6 +179,63 @@ function togglePop(force?: boolean): void {
     pop.append(el('p', 'ab-note', '센서가 없어도 키보드 · 마우스 · 터치로 할 수 있어요'));
   }
   pop.hidden = false;
+}
+
+/** 연결된 스틱 줄 (손 색 · 이름 · 끊기) + 두 번째 스틱 연결 · 손 저장 · 손 바꾸기 */
+function stickRows(): HTMLElement {
+  const box = el('div', 'ab-sticks');
+  const hub = conn;
+  if (!hub) return box;
+  const baton = opts.kind === 'baton';
+  for (const s of sticks) {
+    const row = el('div', 'ab-stick-row');
+    row.style.setProperty('--hh', String(HAND_HUE[s.hand]));
+    const st = s.state === 'connected' ? '' : ' <small>(연결 중…)</small>';
+    row.innerHTML = `<i class="hand-dot"></i><b>${HAND_NAME[s.hand]}</b><span>${s.name}${st}</span>`;
+    const off = el('button', 'ab-mini', '끊기');
+    off.addEventListener('click', () => {
+      hub.disconnectHand(s.hand);
+      pop.hidden = true;
+    });
+    row.append(off);
+    box.append(row);
+    if (s.mismatch && !s.phone) {
+      const save = el('button', 'ab-item', `<b>💾 이 보드를 ${HAND_NAME[s.hand]}으로 저장</b><small>보드에는 ${HAND_NAME[s.savedHand!]}으로 저장돼 있어요 · 저장하면 보드가 다시 켜지고 자동으로 붙어요</small>`);
+      save.addEventListener('click', () => {
+        hub.saveHand(s.hand);
+        pop.hidden = true;
+      });
+      box.append(save);
+    }
+  }
+  if (sticks.length === 2 && sticks.every((s) => s.state === 'connected')) {
+    const swap = el('button', 'ab-item', `<b>↔ 두 ${noun()} 손 바꾸기</b><small>오른손 · 왼손이 거꾸로 잡혔을 때</small>`);
+    swap.addEventListener('click', () => {
+      hub.swapHands();
+      togglePop(true);
+    });
+    box.append(swap);
+  }
+  if (hub.hasFreeSlot && !baton) {
+    const free: Hand = sticks.some((s) => s.hand === HAND_R) ? HAND_L : HAND_R;
+    const bt = webBluetoothSupport();
+    const add = el('button', 'ab-item', `<b>➕ ${HAND_NAME[free]} ${noun()} 연결</b><small>누코드 보드 하나 더 (기기 고르기 창에서 다른 보드)</small>`) as HTMLButtonElement;
+    add.disabled = !bt.ok;
+    add.addEventListener('click', () => {
+      pop.hidden = true;
+      hub.connect(free).catch((err) => console.warn('두 번째 스틱 연결 실패', err));
+    });
+    box.append(add);
+    if (!hub.isPhone) {
+      const ph = el('button', 'ab-item', `<b>📱 이 폰을 ${HAND_NAME[free]}으로</b><small>스틱 1개 + 폰 1개로 양손</small>`);
+      ph.addEventListener('click', () => {
+        pop.hidden = true;
+        hub.connectPhone(free).catch((err) => console.warn('폰 센서 시작 실패', err));
+      });
+      box.append(ph);
+    }
+  }
+  return box;
 }
 
 function zoneControl(): HTMLElement {
@@ -194,14 +262,13 @@ function clickCompat(id: 'connect' | 'phone'): void {
 // ---------------------------------------------------------------------------
 // 페이지 연결
 // ---------------------------------------------------------------------------
-export function attachStick(c: AirBandConnection, o: StickOpts = {}): void {
+export function attachStick(c: StickHub, o: StickOpts = {}): void {
   conn = c;
   opts = { kind: 'stick', zones: true, autoWizard: true, ...o };
   const pageState = c.onState;
   c.onState = (s, d) => {
     pageState(s, d);
     state = s;
-    detail = s === 'connected' ? `연결됨 · ${d ?? ''}` : '';
     renderStickBtn(s);
     if (s === 'connected') {
       if (opts.zones) void c.send(String(getZoneWidth()));
@@ -218,10 +285,32 @@ export function attachStick(c: AirBandConnection, o: StickOpts = {}): void {
       if (d) toast(d);
     }
   };
+  const pageSticks = c.onSticks;
+  c.onSticks = (list) => {
+    pageSticks(list);
+    sticks = list;
+    renderStickBtn(state);
+    if (!pop.hidden) togglePop(true);
+    // 목록에서 아예 빠진 손만 잊는다 (자동 재연결 중인 스틱은 목록에 남아 있으므로 다시 안내하지 않음)
+    for (const h of [...seenHands]) if (!list.some((x) => x.hand === h)) seenHands.delete(h);
+    const added = list.filter((x) => x.state === 'connected' && !seenHands.has(x.hand));
+    const hadOther = seenHands.size > 0;
+    for (const x of added) seenHands.add(x.hand);
+    // 이미 하나가 연결된 상태에서 새 스틱이 붙으면: 그 스틱만 축 맞추기 안내
+    if (hadOther && added.length === 1 && !added[0].phone) {
+      toast(`${HAND_NAME[added[0].hand]} ${noun()} 연결됨 — ${added[0].name}`);
+      openWizard(1, [added[0].hand]);
+    }
+  };
+  const pageNotice = c.onNotice;
+  c.onNotice = (msg) => {
+    pageNotice(msg);
+    toast(msg);
+  };
   const pageAxis = c.onAxis;
   c.onAxis = (r) => {
     pageAxis(r);
-    wizardAxis(r.ok);
+    wizardAxis(r);
   };
   const pageMotion = c.onMotion;
   c.onMotion = (m) => {
@@ -264,9 +353,11 @@ function closeWizard(): void {
   dlg = null;
 }
 
-function openWizard(s: number): void {
+/** hands: 축 맞추기를 할 손들 (없으면 연결된 스틱 전부) */
+function openWizard(s: number, hands?: Hand[]): void {
   closeWizard();
   step = s;
+  axisQueue = hands ?? connectedHands();
   triedCls.clear();
   dlg = el('div', 'ab-wiz-back') as HTMLDivElement;
   dlg.addEventListener('pointerdown', (ev) => {
@@ -276,9 +367,14 @@ function openWizard(s: number): void {
   renderWizard();
 }
 
+const connectedHands = (): Hand[] => sticks.filter((x) => x.state === 'connected').map((x) => x.hand);
+/** 스틱이 2개일 때만 "오른손 스틱"처럼 손을 붙여 부른다 */
+const handLabel = (h: Hand | undefined): string => (h !== undefined && connectedHands().length > 1 ? `${HAND_NAME[h]} ` : '');
+
 function renderWizard(extra?: { count?: number; result?: 'ok' | 'fail' }): void {
   if (!dlg) return;
   const n = noun();
+  const two = connectedHands().length > 1;
   const steps = opts.kind === 'baton' ? 2 : 3;
   const dots = Array.from({ length: steps }, (_, i) => `<i class="${i + 1 === step ? 'on' : i + 1 < step ? 'done' : ''}"></i>`).join('');
   let body = '';
@@ -286,14 +382,14 @@ function renderWizard(extra?: { count?: number; result?: 'ok' | 'fail' }): void 
   if (step === 1) {
     body = `
       <div class="ab-ill ab-ill-up"><div class="stick"></div><div class="arrow">⬆</div></div>
-      <h3>① ${n} 축 맞추기 <small>처음 한 번만</small></h3>
-      <p>${n} 끝이 <b>천장</b>을 향하게 똑바로 세우고 <b>가만히</b> 드세요.<br />센서를 어떻게 붙였든 이걸로 ${n} 방향을 알아냅니다.</p>`;
+      <h3>① ${handLabel(axisQueue[0])}${n} 축 맞추기 <small>처음 한 번만</small></h3>
+      <p>${two ? `<b style="color:hsl(${HAND_HUE[axisQueue[0] ?? HAND_R]},90%,62%)">${HAND_NAME[axisQueue[0] ?? HAND_R]}</b> ` : ''}${n} 끝이 <b>천장</b>을 향하게 똑바로 세우고 <b>가만히</b> 드세요.<br />${two ? '다른 스틱은 아무렇게나 둬도 돼요.' : `센서를 어떻게 붙였든 이걸로 ${n} 방향을 알아냅니다.`}</p>`;
     actions = `<button class="ghost" data-act="skip">이미 했어요 → 다음</button><button class="primary" data-act="axis">시작 (3초)</button>`;
   } else if (step === 2) {
     body = `
       <div class="ab-ill ab-ill-front"><div class="screen">💻</div><div class="stick"></div></div>
       <h3>② 정면 맞추기</h3>
-      <p>${n}을 <b>화면(노트북) 쪽</b>으로 겨누고 가만히 드세요.<br />${opts.kind === 'baton' ? '그 방향이 오케스트라 가운데가 됩니다.' : '그 방향이 <b>스네어</b>(정면 북)가 됩니다.'}</p>`;
+      <p>${two ? `두 ${n} 모두` : `${n}을`} <b>화면(노트북) 쪽</b>으로 겨누고 가만히 드세요.<br />${opts.kind === 'baton' ? '그 방향이 오케스트라 가운데가 됩니다.' : '그 방향이 <b>스네어</b>(정면 북)가 됩니다.'}</p>`;
     actions = `<button class="ghost" data-act="back">이전</button><button class="primary" data-act="center">시작 (2초)</button>`;
   } else {
     const order = [2, 0, 3, 4];
@@ -324,14 +420,19 @@ function renderWizard(extra?: { count?: number; result?: 'ok' | 'fail' }): void 
 function act(a: string): void {
   if (a === 'close' || a === 'done') return closeWizard();
   if (a === 'skip') return go(2);
-  if (a === 'back') return go(1);
+  if (a === 'back') {
+    axisQueue = connectedHands();
+    return go(1);
+  }
   if (a === 'axis') {
+    if (!axisQueue.length) axisQueue = connectedHands();
     countdown(3, () => {
       waitingAxis = true;
-      void conn?.send(CMD.axis);
+      // 축 맞추기는 한 스틱에만: 다른 스틱이 가만히 누워 있으면 그 자세를 축으로 잘못 잴 수 있다
+      void conn?.send(CMD.axis, axisQueue[0]);
       // 보드가 답을 안 주면(예전 펌웨어) 2초 뒤 그냥 다음으로
       setTimeout(() => {
-        if (waitingAxis) wizardAxis(true);
+        if (waitingAxis) wizardAxis({ ok: true, axis: [0, 0, 0], hand: axisQueue[0] });
       }, 2000);
     });
   }
@@ -363,11 +464,15 @@ function countdown(sec: number, done: () => void): void {
   }, 1000);
 }
 
-function wizardAxis(ok: boolean): void {
+function wizardAxis(r: AxisResult): void {
   if (!dlg || !waitingAxis) return;
+  if (axisQueue.length && r.hand !== undefined && r.hand !== axisQueue[0]) return;
   waitingAxis = false;
-  renderWizard({ result: ok ? 'ok' : 'fail' });
-  if (ok) setTimeout(() => go(2), 700);
+  renderWizard({ result: r.ok ? 'ok' : 'fail' });
+  if (!r.ok) return;
+  axisQueue.shift();
+  // 다음 손이 남았으면 그 손 축 맞추기, 다 했으면 정면 맞추기
+  setTimeout(() => (axisQueue.length ? go(1) : go(2)), 700);
 }
 
 function wizardAim(cls: number): void {

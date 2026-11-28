@@ -12,6 +12,7 @@
 //   매 프레임: 스틱 끝을 목표 지점으로 부드럽게 옮기고 → 뒤에서 앞 순서로 드럼을 그리고 → 스틱 → 불꽃 · 글자.
 //   타격 효과: 드럼 헤드 번쩍 + 물결, 드럼 통통 튀기, 심벌 흔들림, 스틱 튕김, 불꽃, 이름 글자.
 import { ZONE_DEG } from '../motion';
+import { HAND_HUE, type Hand } from '../sticks';
 
 export const CLS = { snare: 0, kick: 1, hihat: 2, tom: 3, crash: 4 } as const;
 
@@ -66,6 +67,34 @@ export interface Aim {
   e: number;
 }
 
+/** 손 하나의 2D 스틱 상태 */
+interface Stick2 {
+  hand: Hand;
+  /** 목표 조준 (센서 또는 포인터). null이면 쉬는 자세 */
+  aim: Aim | null;
+  aimZone: number;
+  /** 화면에 그려지는 스틱 끝 (목표를 부드럽게 따라감) */
+  tip: { x: number; y: number };
+  tipReady: boolean;
+  /** 버튼 · 키보드로 칠 때는 스틱이 잠깐 그 드럼으로 날아간다 */
+  snap: { spot: DrumSpot; until: number } | null;
+  hitAt: number;
+  strength: number;
+  /** 왼손 데이터가 마지막으로 온 시각 (왼손 스틱은 이때부터 3초 동안 보임) */
+  activeAt: number;
+}
+const newStick2 = (hand: Hand): Stick2 => ({
+  hand,
+  aim: null,
+  aimZone: -1,
+  tip: { x: 0, y: 0 },
+  tipReady: false,
+  snap: null,
+  hitAt: -Infinity,
+  strength: 0,
+  activeAt: -Infinity,
+});
+
 /** 조준 각도 → 그 방향에서 치면 나올 드럼 (펌웨어 orientation.h zone()과 같은 규칙) */
 export function zoneOfAim(a: Aim): number {
   if (a.e >= ZONE_DEG.up) return CLS.crash;
@@ -91,19 +120,11 @@ export class KitScene {
   private cx = 0;
   private cy = 0;
 
-  /** 목표 조준 (센서 또는 포인터). null이면 쉬는 자세 */
-  private aim: Aim | null = null;
-  private aimZone = -1;
-  /** 화면에 그려지는 스틱 끝 (목표를 부드럽게 따라감) */
-  private tip = { x: 0, y: 0 };
-  private tipReady = false;
-  /** 버튼 · 키보드로 칠 때는 스틱이 잠깐 그 드럼으로 날아간다 */
-  private snap: { spot: DrumSpot; until: number } | null = null;
+  /** 손별 스틱 [오른손, 왼손] */
+  private sticks: Stick2[] = [newStick2(0), newStick2(1)];
 
   /** 드럼(spot.id)별 마지막 타격 */
   private hitAt = new Map<string, { t: number; strength: number }>();
-  private stickHitAt = -Infinity;
-  private stickHitStrength = 0;
   private sparks: Spark[] = [];
   private popups: Popup[] = [];
   private shakeUntil = 0;
@@ -129,25 +150,30 @@ export class KitScene {
   }
 
   /** 조준 방향 갱신. zone은 그 방향에서 치면 나올 드럼 (센서면 보드가 판정한 값) */
-  setAim(aim: Aim | null, zone = -1): void {
-    this.aim = aim;
-    this.aimZone = aim ? zone : -1;
+  /** hand: 0 오른손(기본) · 1 왼손 */
+  setAim(aim: Aim | null, zone = -1, hand = 0): void {
+    const st = this.sticks[hand === 1 ? 1 : 0];
+    st.aim = aim;
+    st.aimZone = aim ? zone : -1;
+    if (aim) st.activeAt = performance.now();
   }
 
   /** 타격 효과. 스틱이 그 드럼을 겨누고 있지 않으면(버튼 · 키보드) 스틱이 잠깐 날아간다 */
-  hit(cls: number, velocity: number): void {
+  hit(cls: number, velocity: number, hand = 0): void {
     const now = performance.now();
+    const st = this.sticks[hand === 1 ? 1 : 0];
     const strength = Math.max(0.1, Math.min(1, velocity / 127));
-    const spot = this.nearestSpot(cls);
+    const spot = this.nearestSpot(cls, st);
     if (!spot) return;
     this.hitAt.set(spot.id, { t: now, strength });
     if (cls === CLS.kick) {
       this.shakeUntil = now + 140;
       this.shakeAmp = 2 + 5 * strength;
     } else {
-      if (this.aimZone !== cls) this.snap = { spot, until: now + 170 };
-      this.stickHitAt = now;
-      this.stickHitStrength = strength;
+      if (st.aimZone !== cls) st.snap = { spot, until: now + 170 };
+      st.hitAt = now;
+      st.strength = strength;
+      if (hand === 1) st.activeAt = now;
     }
 
     const { x, y } = this.spotXY(spot);
@@ -209,9 +235,9 @@ export class KitScene {
     return this.cy - eDeg * this.s;
   }
   /** 그 드럼 종류 중 조준점에 가장 가까운 것 (크래시가 둘이라서) */
-  private nearestSpot(cls: number): DrumSpot | undefined {
+  private nearestSpot(cls: number, st: Stick2 = this.sticks[0]): DrumSpot | undefined {
     // 화면 속 스틱 끝은 조준을 몇 프레임 늦게 따라가므로, 조준이 있으면 조준점으로 고른다
-    const p = this.aim ? { x: this.X(this.aim.h), y: this.Y(this.aim.e) } : this.tip;
+    const p = st.aim ? { x: this.X(st.aim.h), y: this.Y(st.aim.e) } : st.tip;
     let best: DrumSpot | undefined;
     let bestD = Infinity;
     for (const spot of SPOTS) {
@@ -250,19 +276,22 @@ export class KitScene {
     // 스네어 스탠드는 킥 뒤로 지나가므로 킥보다 먼저 그린다
     const snare = spotOf('snare');
     this.drawStand(this.X(snare.h), this.Y(snare.e) + snare.r * this.s * 0.45);
-    const aimedSpot = this.aimZone >= 0 ? this.nearestSpot(this.aimZone) : undefined;
+    const shown = this.sticks.filter((st) => this.stickShown(st, now));
+    const aimedSpots = new Set(shown.filter((st) => st.aimZone >= 0).map((st) => this.nearestSpot(st.aimZone, st)));
     for (const spot of SPOTS) {
       const cls = spot.cls;
       const fx = this.fx(spot.id, now);
-      const aimed = spot === aimedSpot;
+      const aimed = aimedSpots.has(spot);
       if (cls === CLS.crash) this.drawCymbal(spot, fx, aimed, now, false);
       else if (cls === CLS.hihat) this.drawCymbal(spot, fx, aimed, now, true);
       else if (cls === CLS.kick) this.drawKick(spot, fx);
       else this.drawShellDrum(spot, fx, aimed, cls === CLS.snare);
     }
 
-    this.updateTip(now);
-    this.drawStick(now);
+    for (const st of shown) {
+      this.updateTip(now, st);
+      this.drawStick(now, st, shown.length > 1);
+    }
     this.drawSparks(now);
     this.drawPopups(now);
     this.overlay?.(ctx, now);
@@ -682,40 +711,51 @@ export class KitScene {
   // -------------------------------------------------------------------------
   // 스틱
   // -------------------------------------------------------------------------
-  private updateTip(now: number): void {
+  /** 왼손 스틱은 최근 3초 안에 왼손 데이터가 있었을 때만 */
+  private stickShown(st: Stick2, now: number): boolean {
+    return st.hand === 0 || now - st.activeAt < 3000;
+  }
+
+  private updateTip(now: number, st: Stick2): void {
     let target: { x: number; y: number };
     let follow = 0.45; // 프레임당 따라가는 비율 (센서 25Hz 계단을 부드럽게, 지연은 1~2프레임)
-    if (this.snap && now < this.snap.until) {
-      target = this.spotXY(this.snap.spot);
+    if (st.snap && now < st.snap.until) {
+      target = this.spotXY(st.snap.spot);
       follow = 0.7;
     } else {
-      this.snap = null;
-      target = this.aim ? { x: this.X(this.aim.h), y: this.Y(this.aim.e) } : this.restXY(now);
+      st.snap = null;
+      if (st.aim) target = { x: this.X(st.aim.h), y: this.Y(st.aim.e) };
+      else {
+        target = this.restXY(now + st.hand * 900);
+        if (st.hand === 1) target.x -= 12 * this.s; // 왼손은 스네어 왼쪽에서 쉼
+      }
       // 화면 밖 각도는 가장자리에 붙인다
       target.x = Math.max(8, Math.min(this.w - 8, target.x));
       target.y = Math.max(8, Math.min(this.h - 8, target.y));
     }
-    if (!this.tipReady) {
-      this.tip = { ...target };
-      this.tipReady = true;
+    if (!st.tipReady) {
+      st.tip = { ...target };
+      st.tipReady = true;
     }
-    this.tip.x += (target.x - this.tip.x) * follow;
-    this.tip.y += (target.y - this.tip.y) * follow;
+    st.tip.x += (target.x - st.tip.x) * follow;
+    st.tip.y += (target.y - st.tip.y) * follow;
   }
 
-  private drawStick(now: number): void {
+  /** two: 스틱이 2개 보일 때 → 손잡이에 손 색 */
+  private drawStick(now: number, st: Stick2, two: boolean): void {
     const { ctx, s } = this;
-    // 손 위치: 화면 아래 오른쪽 (오른손 스틱)
-    const hx = this.w / 2 + Math.min(this.w * 0.24, s * 40);
+    // 손 위치: 화면 아래 오른쪽(오른손) · 왼쪽(왼손)
+    const side = st.hand === 1 ? -1 : 1;
+    const hx = this.w / 2 + side * Math.min(this.w * 0.24, s * 40);
     const hy = this.h + s * 6;
-    let tx = this.tip.x;
-    let ty = this.tip.y;
+    const tx = st.tip.x;
+    let ty = st.tip.y;
     // 타격 순간: 끝이 헤드로 살짝 눌렸다가 튀어 오른다
-    const ms = now - this.stickHitAt;
+    const ms = now - st.hitAt;
     if (ms < 220) {
       const k = ms < 45 ? ms / 45 : 1 - (ms - 45) / 175;
       const down = ms < 45 ? 1 : -0.6 * Math.sin(((ms - 45) / 175) * Math.PI);
-      ty += down * k * s * 3.5 * (0.4 + this.stickHitStrength);
+      ty += down * k * s * 3.5 * (0.4 + st.strength);
     }
     const dx = tx - hx;
     const dy = ty - hy;
@@ -752,8 +792,8 @@ export class KitScene {
     ctx.fillStyle = wood;
     shape();
     ctx.fill();
-    // 손잡이 테이프
-    ctx.fillStyle = 'rgba(25, 25, 30, 0.85)';
+    // 손잡이 테이프 (스틱 2개면 손 색)
+    ctx.fillStyle = two ? `hsla(${HAND_HUE[st.hand]}, 85%, 45%, 0.9)` : 'rgba(25, 25, 30, 0.85)';
     ctx.fillRect(0, -wButt / 2, len * 0.22, wButt);
     // 팁 (구슬 모양)
     ctx.fillStyle = '#f6dfb2';
@@ -763,10 +803,10 @@ export class KitScene {
     ctx.restore();
 
     // 조준점 (스틱 끝이 가리키는 곳)
-    if (this.aimZone >= 0) {
-      ctx.fillStyle = `hsla(${this.hueOf(this.aimZone)}, 90%, 65%, 0.9)`;
+    if (st.aimZone >= 0) {
+      ctx.fillStyle = `hsla(${this.hueOf(st.aimZone)}, 90%, 65%, 0.9)`;
       ctx.beginPath();
-      ctx.arc(this.tip.x, this.tip.y, Math.max(3, s * 0.7), 0, Math.PI * 2);
+      ctx.arc(st.tip.x, st.tip.y, Math.max(3, s * 0.7), 0, Math.PI * 2);
       ctx.fill();
     }
   }

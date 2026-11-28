@@ -21,14 +21,38 @@ export const PACKET_SIZE = 8;
 export const PKT_MOTION = 0x80;
 /** 축 맞추기 결과 패킷 — 펌웨어 PKT_AXIS. [1] 1=성공 [2..7] 축 x,y,z ×10000 (int16) */
 export const PKT_AXIS = 0x81;
+/** 기기 정보 패킷 — 펌웨어 PKT_INFO (명령 i · L · R의 답). [1] hand 0/1 [2] 형식 버전 [3] mode */
+export const PKT_INFO = 0x82;
+/** 왼손으로 설정한 보드의 BLE 이름 (펌웨어 명령 L) */
+export const DEVICE_NAME_LEFT = 'AirBand-L';
 
 /** 보드에 보내는 한 글자 명령 (펌웨어 handleCommand와 같음) */
-export const CMD = { recenter: 'c', axis: 'a', motionOn: 'm', motionOff: 'x', conduct: 'k', drum: 'd' } as const;
+export const CMD = {
+  recenter: 'c',
+  axis: 'a',
+  motionOn: 'm',
+  motionOff: 'x',
+  conduct: 'k',
+  drum: 'd',
+  /** 이 보드를 왼손 · 오른손으로 저장 (보드가 다시 켜짐) */
+  handLeft: 'L',
+  handRight: 'R',
+  /** 기기 정보 요청 → PKT_INFO */
+  info: 'i',
+} as const;
+
+/** 기기 정보 (PKT_INFO) */
+export interface DeviceInfo {
+  hand: number; // 0 = 오른손, 1 = 왼손
+  mode: number;
+}
 
 /** 축 맞추기 결과 */
 export interface AxisResult {
   ok: boolean;
   axis: [number, number, number];
+  /** 어느 손 스틱의 결과인지 (StickHub가 채움) */
+  hand?: number;
 }
 
 /** 타격 이벤트 (패킷 8바이트 + 수신 시각) */
@@ -48,6 +72,8 @@ export interface MotionEvent {
   elevationDeg: number; // + = 위
   accelG: number; // 가속도 크기 (가만히 있으면 약 1g)
   receivedAt: number;
+  /** 0 = 오른손, 1 = 왼손. 모션 패킷엔 손 정보가 없어서 StickHub가 연결을 보고 채운다 */
+  hand?: number;
 }
 
 export type ConnState = 'disconnected' | 'connecting' | 'connected';
@@ -120,6 +146,9 @@ export class AirBandConnection {
   onAxis: (r: AxisResult) => void = () => {};
   onState: (s: ConnState, detail?: string) => void = () => {};
   onBattery: (b: BatteryInfo) => void = () => {};
+  onInfo: (i: DeviceInfo) => void = () => {};
+  /** 기기를 고른 직후, 연결 전에 불림. 문자열을 돌려주면 그 이유로 연결하지 않는다 (같은 보드 두 번 막기) */
+  rejectDevice: (d: BluetoothDevice) => string | null = () => null;
 
   private device: BluetoothDevice | null = null;
   /** 사용자가 끊은 게 아니면 true → 연결이 끊기면 자동으로 다시 붙는다 */
@@ -143,9 +172,11 @@ export class AirBandConnection {
     try {
       const device = await navigator.bluetooth.requestDevice({
         // 이름은 스캔 응답에 들어 있음. 이름 또는 NUS 서비스 UUID 중 하나로 찾는다.
-        filters: [{ name: DEVICE_NAME }, { services: [NUS_SERVICE] }],
+        filters: [{ name: DEVICE_NAME }, { name: DEVICE_NAME_LEFT }, { services: [NUS_SERVICE] }],
         optionalServices: [NUS_SERVICE, 'battery_service'],
       });
+      const why = this.rejectDevice(device);
+      if (why) throw new Error(why);
       this.device = device;
       this.wantConnected = true;
       device.addEventListener('gattserverdisconnected', this.handleDisconnect);
@@ -182,6 +213,16 @@ export class AirBandConnection {
         await new Promise((res) => setTimeout(res, 400 * i));
       }
     }
+  }
+
+  /** 고른 기기의 브라우저 안 고유 id (같은 보드를 두 번 연결하는 것 막기) */
+  get deviceId(): string | null {
+    return this.device?.id ?? null;
+  }
+
+  /** 고른 기기의 BLE 이름 (AirBand-R / AirBand-L) */
+  get deviceName(): string | null {
+    return this.device?.name ?? null;
   }
 
   /** 폰 단독 모드인지 */
@@ -275,6 +316,10 @@ export class AirBandConnection {
       if (dv.getUint8(off) !== PKT_AXIS) continue;
       const v = (k: number) => dv.getInt16(off + 2 + k * 2, true) / 10000;
       this.onAxis({ ok: dv.getUint8(off + 1) === 1, axis: [v(0), v(1), v(2)] });
+    }
+    for (let off = 0; off + PACKET_SIZE <= dv.byteLength; off += PACKET_SIZE) {
+      if (dv.getUint8(off) !== PKT_INFO) continue;
+      this.onInfo({ hand: dv.getUint8(off + 1), mode: dv.getUint8(off + 3) });
     }
   };
 

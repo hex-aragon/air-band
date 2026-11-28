@@ -20,7 +20,8 @@
 import { mountHeader, attachStick } from './ui/header';
 mountHeader('pads');
 
-import { AirBandConnection, CMD, webBluetoothSupport, type HitEvent } from './ble';
+import { CMD, webBluetoothSupport, type HitEvent } from './ble';
+import { StickHub } from './sticks';
 import { DrumAudio, DRUM_CLASSES } from './audio';
 import { HitVisualizer } from './visual';
 import { MotionView } from './motion';
@@ -78,7 +79,7 @@ type HitSource = 'sensor' | 'pad' | 'test' | 'replay';
 
 const audio = new DrumAudio();
 const visual = new HitVisualizer($<HTMLCanvasElement>('stage'));
-const conn = new AirBandConnection();
+const conn = new StickHub();
 const motion = new MotionView($<HTMLCanvasElement>('motion'), hueOf, (cls) => PAD_LABELS[cls] ?? DRUM_CLASSES[cls]);
 
 // [설명] 지터 계산
@@ -145,7 +146,9 @@ function addLog(e: HitEvent, procMs: number, source: HitSource): void {
 //   onState   : 연결 상태 변화 (disconnected / connecting / connected)
 //   onBattery : 배터리 값 (1단계 펌웨어는 배터리 서비스가 없어 'none')
 conn.onHit = (e) => handleHit(e, 'sensor');
-conn.onMotion = (m) => motion.update(m);
+conn.onMotion = (m) => {
+  if (m.hand === conn.primaryHand) motion.update(m); // 방향 패널은 한 손(오른손 먼저)만
+};
 
 conn.onState = (state, detail) => {
   statusEl.dataset.state = state;

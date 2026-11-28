@@ -12,7 +12,8 @@
 import { mountHeader, attachStick, calibrate, stickConnected } from '../ui/header';
 mountHeader('kit');
 
-import { AirBandConnection, CMD, type MotionEvent } from '../ble';
+import { CMD, type MotionEvent } from '../ble';
+import { StickHub } from '../sticks';
 import { DrumAudio, DRUM_CLASSES } from '../audio';
 import { CLS, zoneOfAim, type Aim } from './scene';
 import { createKitView } from './view';
@@ -33,29 +34,33 @@ const POINTER_VELOCITY = 100;
 const MOTION_STALE_MS = 800;
 
 const audio = new DrumAudio();
-const conn = new AirBandConnection();
+const conn = new StickHub();
 const scene = createKitView(canvas, hueOf, (cls) => LABELS[cls] ?? DRUM_CLASSES[cls]);
 
-let lastMotionAt = -Infinity;
+/** 손별 마지막 모션 시각 [오른손, 왼손] */
+const lastMotionAt = [-Infinity, -Infinity];
 let pointerAim: Aim | null = null;
-const sensorAiming = () => performance.now() - lastMotionAt < MOTION_STALE_MS;
+/** 오른손 스틱을 센서가 잡고 있는지 (아니면 마우스 · 터치가 오른손 스틱을 움직임) */
+const sensorAiming = () => performance.now() - lastMotionAt[0] < MOTION_STALE_MS;
+const anyMotion = () => lastMotionAt.some((t) => performance.now() - t < MOTION_STALE_MS);
 
-function hit(cls: number, velocity: number): void {
+function hit(cls: number, velocity: number, hand = 0): void {
   audio.play(cls, velocity);
-  scene.hit(cls, velocity);
+  scene.hit(cls, velocity, hand);
 }
 
 // ---------------------------------------------------------------------------
 // 센서 (연결 버튼은 위 메뉴가 숨은 #connect · #phone을 누른다)
 // ---------------------------------------------------------------------------
-conn.onHit = (e) => hit(e.cls, e.velocity);
+conn.onHit = (e) => hit(e.cls, e.velocity, e.hand);
 conn.onMotion = (m: MotionEvent) => {
-  lastMotionAt = m.receivedAt;
-  scene.setAim({ h: m.headingDeg, e: m.elevationDeg }, m.zone);
+  const hand = m.hand === 1 ? 1 : 0;
+  lastMotionAt[hand] = m.receivedAt;
+  scene.setAim({ h: m.headingDeg, e: m.elevationDeg }, m.zone, hand); // 오른손 · 왼손 스틱을 따로 그림
 };
 conn.onState = (state) => {
   if (state === 'connected') void conn.send(CMD.motionOn);
-  else lastMotionAt = -Infinity;
+  else lastMotionAt.fill(-Infinity);
 };
 $('connect').addEventListener('click', async () => {
   await audio.resume();
@@ -140,7 +145,7 @@ setInterval(() => {
   const sensor = sensorAiming();
   if (!sensor) scene.setAim(pointerAim, pointerAim ? zoneOfAim(pointerAim) : -1);
   if (!stickConnected()) scene.hint = '마우스 · 터치로 드럼을 눌러 치기 · 키보드 1~5 · 스페이스 = 킥 · 오른쪽 위 "스틱 연결"로 진짜 스틱';
-  else if (!sensor) scene.hint = '방향 데이터 없음 — 보드 버튼으로 치거나 IMU 연결을 확인하세요';
+  else if (!anyMotion()) scene.hint = '방향 데이터 없음 — 보드 버튼으로 치거나 IMU 연결을 확인하세요';
   else scene.hint = '방향이 안 맞으면 위 메뉴 → 스틱 맞추기 · Z 구역선 · F 전체 화면';
 }, 250);
 
