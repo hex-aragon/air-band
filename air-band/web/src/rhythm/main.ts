@@ -152,16 +152,23 @@ type Pick_ = { kind: 'song'; song: Song } | { kind: 'track'; track: Track } | { 
 type Tab = 'orig' | 'files' | 'yt' | 'practice';
 let tab: Tab = 'orig';
 let levelFilter: 0 | Level = 0;
-/** 유튜브 탭 보기: 🔥 멜론 차트(기본, 순위순) · 🇰🇷 K-POP · 전체 — 브라우저에 기억 */
-type YtView = 'melon' | 'kpop' | 'all';
+/** 유튜브 탭 보기: 🥁 밴드 · 록(기본) · 🔥 멜론 차트(순위순) · 🎤 K-POP 댄스 · 전체 — 브라우저에 기억 */
+type YtView = 'band' | 'melon' | 'kpop' | 'all';
 let ytView: YtView = (() => {
   try {
-    const v = localStorage.getItem('airband.ytView');
-    return v === 'kpop' || v === 'all' ? v : 'melon';
+    const v = localStorage.getItem('airband.ytView2');
+    return v === 'melon' || v === 'kpop' || v === 'all' ? v : 'band';
   } catch {
-    return 'melon';
+    return 'band';
   }
 })();
+/** 유튜브 탭 보기별 곡 거르기 · 순서 */
+function ytSongs(view: YtView): PopSong[] {
+  if (view === 'band') return POP_SONGS.filter((p) => p.band).sort((a, b) => (a.band === b.band ? 0 : a.band === 'k' ? -1 : 1));
+  if (view === 'melon') return POP_SONGS.filter((p) => p.melon !== undefined).sort((a, b) => a.melon! - b.melon!);
+  if (view === 'kpop') return POP_SONGS.filter((p) => p.kpop && !p.band);
+  return POP_SONGS;
+}
 
 
 const tracks: Track[] = load<{ list: SavedTrack[] }>('airband.rhythm.tracks', { list: [] }).list.map(({ popId, ...t }) => ({
@@ -1187,7 +1194,7 @@ function card(it: Pick_): HTMLButtonElement {
     level = it.pop.level;
     emoji = it.pop.emoji;
     title = it.pop.title;
-    sub = it.pop.artist;
+    sub = it.pop.band ? `${it.pop.artist} · ${it.pop.band === 'k' ? 'K-밴드' : '해외 록'}` : it.pop.artist;
     desc = it.pop.melon && !it.pop.why.startsWith('멜론') ? `🔥 멜론 ${it.pop.melon}위 · ${it.pop.why}` : it.pop.melon ? `🔥 ${it.pop.why}` : it.pop.why;
     thumb = it.pop.videoId;
     saved = tracks.find((t) => t.pop === it.pop);
@@ -1266,8 +1273,9 @@ function renderSongs(): void {
   }
   if (tab === 'yt') {
     const views: [YtView, string][] = [
+      ['band', '🥁 밴드 · 록'],
       ['melon', `🔥 멜론 차트 (${MELON_DATE.slice(5).replace('-', '/')})`],
-      ['kpop', '🎤 K-POP'],
+      ['kpop', '🎤 K-POP 댄스'],
       ['all', '🌍 전체'],
     ];
     const row = document.createElement('div');
@@ -1280,7 +1288,7 @@ function renderSongs(): void {
       k.addEventListener('click', () => {
         ytView = v;
         try {
-          localStorage.setItem('airband.ytView', v);
+          localStorage.setItem('airband.ytView2', v);
         } catch {
           // 저장 불가
         }
@@ -1301,8 +1309,8 @@ function renderSongs(): void {
           ? fileTracks.map((f) => ({ kind: 'file' as const, file: f }))
           : [
               ...tracks.filter((t) => !t.pop && !levelFilter).map((t) => ({ kind: 'track' as const, track: t })),
-              ...POP_SONGS.filter((p) => (!levelFilter || p.level === levelFilter) && (ytView === 'all' || (ytView === 'kpop' ? p.kpop : p.melon !== undefined)))
-                .sort((a, b) => (ytView === 'melon' ? (a.melon ?? 999) - (b.melon ?? 999) : 0))
+              ...ytSongs(ytView)
+                .filter((p) => !levelFilter || p.level === levelFilter)
                 .map((p) => ({ kind: 'pop' as const, pop: p })),
             ];
   for (const it of items) list.append(card(it));

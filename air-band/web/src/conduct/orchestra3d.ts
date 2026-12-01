@@ -1,20 +1,39 @@
-// 3D 오케스트라 (three.js): 지휘자 자리에서 본 무대. 내 지휘에 맞춰 단원들이 연주한다.
+// 3D 오케스트라 (three.js): 지휘대에서 본 공연장. 내 지휘에 맞춰 단원들이 실제로 연주한다.
 //
 // [한눈에 보기]
-//   지휘 화면(main.ts)이 매 프레임 update()로 "지금 박 · 템포 · 셈여림 · 왼쪽/오른쪽 강조 · 파트별 마지막 음 시각"을 넘긴다.
-//     현악 : 활 든 팔이 박마다 왕복 (템포가 빠르면 빨리, 세게 지휘하면 크게)
-//     호른 · 오보에 : 소리가 날 때 악기를 들어 올리고 몸을 흔든다
-//     팀파니 : 음이 나는 순간 채로 내려친다
-//     피아노 : 손이 건반 위에서 튄다
-//   왼쪽을 겨누면 현악 쪽 조명이, 오른쪽을 겨누면 관악 · 타악 쪽 조명이 밝아진다 (소리 강조와 같은 쪽).
-//   오케스트라가 기다리는 동안(박을 안 줄 때)은 활을 들고 멈춰 있다.
+//   지휘 화면(main.ts)이 매 프레임 update()로 "지금 박 · 템포 · 셈여림 · 겨눈 쪽 · 파트별 마지막 음 시각"을 넘긴다.
+//   무대: 따뜻한 나무 무대 · 계단 단 · 나무 반사벽 · 무대 뒤 어두운 객석(관객 실루엣) · 천장 조명 빛줄기 · 먼지
+//   배치(실제 오케스트라처럼 반원): 왼쪽 앞 제1바이올린 · 왼쪽 뒤 제2바이올린, 가운데 오른쪽 비올라 · 오른쪽 앞 첼로,
+//     오른쪽 뒤 콘트라베이스, 가운데 뒤 단 위 목관(플루트 · 오보에 · 클라리넷 · 바순), 왼쪽 뒤 호른,
+//     맨 뒤 트럼펫 · 트롬본 · 팀파니, 피아노가 있는 곡이면 오른쪽에 그랜드 피아노
+//   단원 동작 (orchestra3d_rig.ts):
+//     현악 : 활이 줄 위를 박마다 밀고 당김(마디 첫 박 = 내림활), 셈여림이 크면 활을 길게. 왼손 비브라토
+//     목관 : 소리 날 때 악기를 입에 대고, 볼이 살짝 부풀고 몸이 흔들림
+//     금관 : 세게(forte) 지휘하면 나팔을 듦(벨 업). 트롬본은 음마다 슬라이드가 움직임
+//     팀파니 : 음마다 번갈아 채로 내려침.  피아노 : 손이 건반 위에서 튐
+//     지휘 박마다(ictus) 다 같이 고개를 끄덕이고 조명이 번쩍 — 세게 지휘할수록 크게
+//     기다리는 중(박을 안 줄 때): 잠시 뒤 악기를 내리고 지휘자를 봄. 준비 박을 주면 다시 악기를 듦
+//   겨눈 곳: 따라다니는 조명(팔로 스폿)이 그 자리를 비추고, 그쪽 단원들이 지휘자를 올려다본다.
 //
-// [설명] 무대 배치: 카메라(지휘자)에서 보아 왼쪽 = 현악, 오른쪽 = 관악 · 타악 · 피아노.
-//   파트 수 · 악기는 곡마다 다르다(score.parts). 악기 이름으로 단원 수 · 모양을 정한다.
-//   단원은 상자 · 원기둥 · 구로 만든 단순한 인형이다 (가볍게, 폰에서도 돌게).
+// [설명] 성능: 같은 모양은 InstancedMesh 하나로 그려서(단원 40여 명 → 그리기 호출 약 60번) 노트북 60fps.
+//   화질 단계 high(그림자 2048 + 빛 번짐) → mid(그림자 1024) → low(그림자 · 먼지 없음, 해상도 1배).
+//   처음 몇 초 동안 프레임이 느리면 한 단계씩 낮춘다. 주소에 ?orch=high|mid|low 로 고정 가능.
+//
+// [main.ts에서 부를 수 있는 것 (모두 선택)]
+//   orch.ictus(strength 0~1)          지휘 박이 들어온 순간 → 단원 반응 · 조명 번쩍 (안 부르면 박 숫자가 바뀔 때 자동)
+//   orch.setMeter(beatsPerBar, anacrusis)  마디 박 수 · 못갖춘마디 → 활 방향(마디 첫 박 = 내림활)
+//   update({..., aimDeg, state})       aimDeg = 겨눈 좌우 각도(+ 왼쪽), state = 'waiting' | 'playing' | 'holding' | 'done'
 
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { Part } from './score';
+import { geos, keysTexture } from './orchestra3d_geo';
+import { PartLib, animate, buildMusician, makeMaterials, type AnimCtx, type Kind, type Musician } from './orchestra3d_rig';
+import { CENTER, aimBeam, buildHall, polar, RISERS, type Hall } from './orchestra3d_hall';
 
 /** 매 프레임 넘겨받는 연주 상태 */
 export interface OrchestraFrame {
@@ -32,39 +51,56 @@ export interface OrchestraFrame {
   bias: number;
   /** 파트 id → 마지막 음이 시작된 오디오 시각 */
   lastPlayed: Map<string, number>;
+  /** (선택) 겨눈 좌우 각도(도, + 왼쪽). 주면 조명이 그 자리를 따라감 */
+  aimDeg?: number;
+  /** (선택) 템포 시계 상태 */
+  state?: 'waiting' | 'playing' | 'holding' | 'done';
 }
 
-type Kind = 'violin' | 'viola' | 'cello' | 'bass' | 'horn' | 'oboe' | 'timpani' | 'piano';
+type Tier = 'high' | 'mid' | 'low';
 
-/** 악기 이름(사운드폰트) → 모양 · 단원 수 */
-const KIND_OF: Record<string, { kind: Kind; count: number }> = {
-  violin: { kind: 'violin', count: 6 },
-  string_ensemble_1: { kind: 'viola', count: 5 },
-  cello: { kind: 'cello', count: 4 },
-  contrabass: { kind: 'bass', count: 2 },
-  french_horn: { kind: 'horn', count: 3 },
-  oboe: { kind: 'oboe', count: 2 },
-  timpani: { kind: 'timpani', count: 1 },
-  acoustic_grand_piano: { kind: 'piano', count: 1 },
-};
-
-interface Musician {
-  part: string;
+/** 자리표: 섹션 · 악기 · 각도(+ 왼쪽) · 반지름 · 높이 */
+interface Seat {
+  sec: string;
   kind: Kind;
-  root: THREE.Group;
-  body: THREE.Group;
-  /** 활 · 채 · 손을 움직일 팔 */
-  arm: THREE.Group;
-  /** 악기 (관악: 들어 올림) */
-  inst: THREE.Group;
-  /** 사람마다 조금씩 다르게 움직이도록 */
-  phase: number;
-  strings: boolean;
-  /** 부드럽게 따라가는 연주 세기 0~1 */
-  act: number;
+  ang: number;
+  r: number;
+  y: number;
 }
 
-const DEG = Math.PI / 180;
+const ry = (i: number): number => RISERS[i][1];
+const SEATS: Seat[] = [
+  // 앞줄 (r 2.0)
+  ...[70, 54, 38, 22].map((ang) => ({ sec: 'v1', kind: 'violin' as Kind, ang, r: 2.2, y: 0 })),
+  ...[-22, -38].map((ang) => ({ sec: 'va', kind: 'viola' as Kind, ang, r: 2.2, y: 0 })),
+  ...[-54, -70].map((ang) => ({ sec: 'vc', kind: 'cello' as Kind, ang, r: 2.25, y: 0 })),
+  // 둘째 줄 (r 2.9)
+  ...[74, 62, 50, 38].map((ang) => ({ sec: 'v1', kind: 'violin' as Kind, ang, r: 3.1, y: 0 })),
+  ...[25, 13].map((ang) => ({ sec: 'v2', kind: 'violin' as Kind, ang, r: 3.1, y: 0 })),
+  ...[-13, -25, -37].map((ang) => ({ sec: 'va', kind: 'viola' as Kind, ang, r: 3.1, y: 0 })),
+  ...[-50, -62, -74].map((ang) => ({ sec: 'vc', kind: 'cello' as Kind, ang, r: 3.15, y: 0 })),
+  // 셋째 줄 (r 3.75): 제2바이올린 · 콘트라베이스
+  ...[70, 60, 50, 41].map((ang) => ({ sec: 'v2', kind: 'violin' as Kind, ang, r: 3.95, y: 0 })),
+  ...[-50, -60, -70].map((ang) => ({ sec: 'cb', kind: 'bass' as Kind, ang, r: 4.15, y: 0 })),
+  // 단 1: 플루트 · 오보에
+  ...[13, 5].map((ang) => ({ sec: 'fl', kind: 'flute' as Kind, ang, r: 4.45, y: ry(0) })),
+  ...[-5, -13].map((ang) => ({ sec: 'ob', kind: 'oboe' as Kind, ang, r: 4.45, y: ry(0) })),
+  // 단 2: 클라리넷 · 바순 · 호른
+  ...[11, 4].map((ang) => ({ sec: 'cl', kind: 'clarinet' as Kind, ang, r: 5.25, y: ry(1) })),
+  ...[-4, -11].map((ang) => ({ sec: 'bn', kind: 'bassoon' as Kind, ang, r: 5.25, y: ry(1) })),
+  ...[34, 28, 22, 16].map((ang) => ({ sec: 'hn', kind: 'horn' as Kind, ang, r: 5.25, y: ry(1) })),
+  // 단 3: 트럼펫 · 트롬본 · 팀파니
+  ...[9, 3].map((ang) => ({ sec: 'tp', kind: 'trumpet' as Kind, ang, r: 6.15, y: ry(2) })),
+  ...[-4, -10].map((ang) => ({ sec: 'tb', kind: 'trombone' as Kind, ang, r: 6.15, y: ry(2) })),
+  { sec: 'timp', kind: 'timpani', ang: 30, r: 6.25, y: ry(2) },
+];
+
+/** 섹션 → 소리 파트. 같은 소리를 함께 내는 섹션이 많다(예: 플루트 · 클라리넷은 오보에 파트를 따라 연주) */
+interface SecMap {
+  part: string | null;
+  /** 세게(forte)일 때만 연주 (트럼펫 · 트롬본) */
+  forteOnly?: boolean;
+}
 
 export function webglOk(): boolean {
   try {
@@ -78,335 +114,287 @@ export function webglOk(): boolean {
 export class Orchestra3D {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
-  private camera = new THREE.PerspectiveCamera(50, 1, 0.1, 60);
+  private camera = new THREE.PerspectiveCamera(52, 1, 0.1, 80);
+  private hall: Hall;
+  private lib = new PartLib();
+  private rig = new THREE.Group();
   private musicians: Musician[] = [];
-  private cast = new THREE.Group();
-  private leftLight: THREE.SpotLight;
-  private rightLight: THREE.SpotLight;
-  private mats = {
-    suit: new THREE.MeshStandardMaterial({ color: 0x15161b, roughness: 0.8 }),
-    shirt: new THREE.MeshStandardMaterial({ color: 0xe9e6df, roughness: 0.9 }),
-    skin: new THREE.MeshStandardMaterial({ color: 0xd9a88a, roughness: 0.7 }),
-    hair: new THREE.MeshStandardMaterial({ color: 0x2a1d16, roughness: 0.9 }),
-    wood: new THREE.MeshStandardMaterial({ color: 0x8a4a22, roughness: 0.45, metalness: 0.05 }),
-    darkWood: new THREE.MeshStandardMaterial({ color: 0x3b1f10, roughness: 0.5 }),
-    brass: new THREE.MeshStandardMaterial({ color: 0xd6a73c, roughness: 0.25, metalness: 0.9 }),
-    copper: new THREE.MeshStandardMaterial({ color: 0xb06a3a, roughness: 0.3, metalness: 0.85 }),
-    black: new THREE.MeshStandardMaterial({ color: 0x0b0b0e, roughness: 0.3, metalness: 0.2 }),
-    chrome: new THREE.MeshStandardMaterial({ color: 0xcfd3da, roughness: 0.25, metalness: 0.9 }),
-    bow: new THREE.MeshStandardMaterial({ color: 0xf2ead8, roughness: 0.6 }),
-    chair: new THREE.MeshStandardMaterial({ color: 0x202126, roughness: 0.7 }),
-    skinHead: new THREE.MeshStandardMaterial({ color: 0xece2cf, roughness: 0.6 }),
-  };
+  private key: THREE.DirectionalLight;
+  private spots: { light: THREE.SpotLight; beam: THREE.Mesh; base: number; ang: number; r: number; group: 'strings' | 'winds' | 'all' }[] = [];
+  private follow: { light: THREE.SpotLight; beam: THREE.Mesh; target: THREE.Vector3; amount: number };
+  private composer: EffectComposer | null = null;
+  private bloom: UnrealBloomPass | null = null;
+  private tier: Tier;
+  private tierFixed: boolean;
   private w = 1;
   private h = 1;
   private running = true;
+  private portrait = false;
+  // 시간 · 박
+  private lastT = performance.now() / 1000;
+  private lastBeat = 0;
+  private lastBeatInt = -Infinity;
+  private beatsPerBar = 4;
+  private anacrusis = 0;
+  private nodAt = -10;
+  private nodAmp = 0;
+  private extIctusAt = -10;
+  private waitSince = -1;
+  private alertUntil = -10;
+  private aimSmooth = 0;
+  private hlGroup: 'strings' | 'winds' | null = null;
+  // 프레임 측정
+  private frames: number[] = [];
+  private calls = 0;
+  private tris = 0;
+  private fpsNow = 0;
+  private rnd = mulberry(20261201);
+  /** (디버그) 카메라 고정: 위치 · 보는 점 */
+  debugCam: { pos: [number, number, number]; look: [number, number, number] } | null = null;
+  /** (디버그) aimDeg를 안 넘겨줄 때 대신 쓸 겨눈 각도 */
+  debugAimDeg: number | null = null;
 
   constructor(private canvas: HTMLCanvasElement) {
+    const q = new URLSearchParams(location.search).get('orch');
+    this.tierFixed = q === 'high' || q === 'mid' || q === 'low';
+    const coarse = matchMedia('(pointer: coarse)').matches || Math.min(screen.width, screen.height) < 700;
+    this.tier = this.tierFixed ? (q as Tier) : coarse ? 'mid' : 'high';
+
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.info.autoReset = false;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.scene.background = new THREE.Color(0x07080b);
-    this.scene.fog = new THREE.Fog(0x07080b, 9, 22);
+    const bg = new THREE.Color(0x0a0705);
+    this.scene.background = bg;
+    this.scene.fog = new THREE.FogExp2(0x0a0705, 0.045);
 
-    // 지휘대에서 무대를 내려다보는 눈
-    this.camera.position.set(0, 2.05, 3.3);
-    this.camera.lookAt(0, 0.85, -1.6);
+    // 금관 · 니스 칠에 비치는 은은한 주변 반사 (한 번만 계산)
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.28;
+    pmrem.dispose();
 
-    // 조명: 은은한 전체 + 위에서 따뜻한 조명 + 왼쪽(현악) · 오른쪽(관악) 강조 조명
-    this.scene.add(new THREE.HemisphereLight(0xfff2e0, 0x1a1410, 0.55));
-    const key = new THREE.DirectionalLight(0xfff0dd, 1.6);
-    key.position.set(1.5, 7, 4);
-    key.castShadow = true;
-    key.shadow.mapSize.set(1024, 1024);
-    Object.assign(key.shadow.camera, { left: -7, right: 7, top: 7, bottom: -7, near: 1, far: 20 });
-    this.scene.add(key);
-    this.leftLight = this.spot(-3.2, 0xffd9a8);
-    this.rightLight = this.spot(3.2, 0xc8dcff);
+    // 조명: 은은한 전체 + 앞 위에서 따뜻한 주 조명(그림자) + 섹션별 스폿 + 겨눈 곳을 따라가는 스폿
+    this.scene.add(new THREE.HemisphereLight(0xffe6c8, 0x1a0f08, 0.35));
+    this.key = new THREE.DirectionalLight(0xffe2bf, 1.5);
+    this.key.position.set(1.8, 10, CENTER.z + 3);
+    this.key.target.position.set(0, 0, -1);
+    this.key.shadow.bias = -0.0004;
+    this.key.shadow.normalBias = 0.02;
+    Object.assign(this.key.shadow.camera, { left: -8, right: 8, top: 7, bottom: -6, near: 2, far: 22 });
+    this.scene.add(this.key, this.key.target);
 
-    this.buildStage();
-    this.scene.add(this.cast);
+    this.hall = buildHall(this.tier === 'low');
+    this.scene.add(this.hall.group);
+    // 섹션 조명: 왼쪽 현악 · 오른쪽 현악 · 목관 · 금관/타악
+    const sec: [number, number, number, 'strings' | 'winds'][] = [
+      [50, 2.7, 0xffd6a6, 'strings'],
+      [-45, 2.7, 0xffd6a6, 'strings'],
+      [0, 4.9, 0xfff0d8, 'winds'],
+      [28, 5.7, 0xffe0b8, 'winds'],
+    ];
+    sec.forEach(([ang, r, color, group], i) => {
+      const light = new THREE.SpotLight(color, 0, 16, 0.42, 0.75, 1.3);
+      const to = polar(ang, r, 0);
+      const from = polar(ang * 0.8, r * 0.75, 8.5);
+      light.position.copy(from);
+      light.target.position.copy(to);
+      this.scene.add(light, light.target);
+      const beam = this.hall.beams[i];
+      aimBeam(beam, from, to, 2.0);
+      this.spots.push({ light, beam, base: 26, ang, r, group });
+    });
+    const fl = new THREE.SpotLight(0xfff4e6, 0, 18, 0.2, 0.55, 1.2);
+    fl.position.set(0, 9, CENTER.z + 1);
+    this.scene.add(fl, fl.target);
+    this.follow = { light: fl, beam: this.hall.beams[4], target: polar(0, 3, 0), amount: 0 };
 
+    this.defineShapes();
+    this.scene.add(this.lib.group);
+
+    this.applyTier();
     this.resize();
     new ResizeObserver(() => this.resize()).observe(canvas);
+    if (new URLSearchParams(location.search).has('orch') || new URLSearchParams(location.search).has('debug')) (window as unknown as { __orch3d: Orchestra3D }).__orch3d = this;
   }
 
-  private spot(x: number, color: number): THREE.SpotLight {
-    const s = new THREE.SpotLight(color, 18, 14, 0.55, 0.6, 1.4);
-    s.position.set(x, 6, 1.5);
-    s.target.position.set(x * 0.8, 0, -2.2);
-    this.scene.add(s, s.target);
-    return s;
+  /** 화질 정보 (디버그) */
+  get stats(): { fps: number; tier: Tier; musicians: number; drawCalls: number; triangles: number } {
+    return { fps: Math.round(this.fpsNow), tier: this.tier, musicians: this.musicians.length, drawCalls: this.calls, triangles: this.tris };
   }
 
-  private buildStage(): void {
-    // 나무 무대 (반원) + 앞 가장자리
-    const floorTex = woodFloorTexture();
-    floorTex.wrapS = floorTex.wrapT = THREE.RepeatWrapping;
-    floorTex.repeat.set(4, 4);
-    // 바닥은 지휘대까지 덮도록 둥근 판 하나
-    const floor = new THREE.Mesh(
-      new THREE.CircleGeometry(8.2, 64),
-      new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.55, color: 0xb98a5c }),
-    );
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.z = 0.6;
-    floor.receiveShadow = true;
-    this.scene.add(floor);
-    // 뒤쪽 단 (관악 · 타악용 계단)
-    for (const [r, y] of [
-      [4.9, 0.18],
-      [6.0, 0.36],
-    ] as const) {
-      // [주의] CylinderGeometry의 각도 0 = +z(카메라 쪽). 무대 뒤(-z)는 π 근처
-      const riser = new THREE.Mesh(new THREE.CylinderGeometry(r + 1.2, r + 1.2, y, 64, 1, false, Math.PI - 1.2, 2.4), new THREE.MeshStandardMaterial({ color: 0x6b4426, roughness: 0.6 }));
-      riser.position.set(0, y / 2, 0.6);
-      riser.receiveShadow = true;
-      this.scene.add(riser);
-    }
-    // 뒷벽 (나무 반사판)
-    const wall = new THREE.Mesh(new THREE.CylinderGeometry(8.6, 8.6, 6, 48, 1, true, Math.PI - 1.3, 2.6), new THREE.MeshStandardMaterial({ color: 0x4a2e1a, roughness: 0.7, side: THREE.BackSide }));
-    wall.position.set(0, 3, 0.6);
-    this.scene.add(wall);
-    // 지휘대 (내 발 앞)
-    const podium = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.25, 0.9), this.mats.darkWood);
-    podium.position.set(0, 0.12, 2.75);
-    this.scene.add(podium);
-    const stand = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.02, 0.45), this.mats.black);
-    stand.position.set(0, 1.2, 2.25);
-    stand.rotation.x = -0.6;
-    this.scene.add(stand);
+  private defineShapes(): void {
+    const G = geos();
+    const M = makeMaterials();
+    const keysMat = new THREE.MeshStandardMaterial({ map: keysTexture(), roughness: 0.4 });
+    const L = this.lib;
+    L.define('torso', G.torso, M.suit);
+    L.define('shirt', G.shirt, M.shirt, false);
+    L.define('neck', G.neck, M.skin);
+    L.define('head', G.head, M.skin);
+    L.define('face', G.face, M.ebony, false);
+    L.define('hair', G.hair, M.hair);
+    L.define('longHair', G.longHair, M.hair);
+    L.define('upperArm', G.upperArm, M.suit);
+    L.define('foreArm', G.foreArm, M.suit);
+    L.define('hand', G.hand, M.skin);
+    L.define('thigh', G.thigh, M.suit);
+    L.define('shin', G.shin, M.suit);
+    L.define('shoe', G.shoe, M.ebony);
+    L.define('chair', G.chair, M.chair);
+    L.define('stool', G.stool, M.chair);
+    L.define('bench', G.bench, M.pianoBlack);
+    L.define('stand', G.stand, M.stand);
+    L.define('paper', G.paper, M.paper, false);
+    L.define('lamp', G.lamp, M.lamp, false);
+    L.define('fiddle', G.fiddle, M.varnish);
+    L.define('fiddleDark', G.fiddle, M.darkVarnish);
+    L.define('fiddleNeck', G.fiddleNeck, M.ebony);
+    L.define('fiddleStrings', G.fiddleStrings, M.strings, false);
+    L.define('endpin', G.endpin, M.silver, false);
+    L.define('bowStick', G.bowStick, M.bowStick, false);
+    L.define('bowHair', G.bowHair, M.bowHair, false);
+    L.define('horn', G.horn, M.brass);
+    L.define('trumpet', G.trumpet, M.brass);
+    L.define('tromboneBody', G.tromboneBody, M.brass);
+    L.define('tromboneSlide', G.tromboneSlide, M.brass);
+    L.define('oboe', G.oboe, M.blackWood);
+    L.define('clarinet', G.clarinet, M.blackWood);
+    L.define('flute', G.flute, M.silver);
+    L.define('bassoon', G.bassoon, M.darkVarnish);
+    L.define('keysSilver', G.keysSilver, M.silver, false);
+    L.define('kettle', G.kettle, M.copper);
+    L.define('drumHead', G.drumHead, M.drumHead);
+    L.define('mallet', G.mallet, M.bowStick, false);
+    L.define('malletHead', G.malletHead, M.shirt, false);
+    L.define('pianoCase', G.pianoCase, M.pianoBlack);
+    L.define('pianoLid', G.pianoLid, M.pianoBlack);
+    L.define('pianoKeys', G.pianoKeys, keysMat, false);
   }
 
-  /** 곡이 바뀌면 단원을 새로 앉힌다 */
+  /** 곡이 바뀌면 단원을 새로 앉힌다 (파트에 따라 누가 연주하고 누가 쉬는지 정함) */
   setParts(parts: Part[]): void {
-    for (const m of this.musicians) this.cast.remove(m.root);
+    this.lib.reset();
+    for (const m of this.musicians) this.rig.remove(m.root);
     this.musicians = [];
-    // 묶음마다 앉힐 사람 목록 (악기 순서 = 앞줄부터)
-    const strings: { p: Part; kind: Kind }[] = [];
-    const winds: { p: Part; kind: Kind }[] = [];
-    for (const p of parts) {
-      const k = KIND_OF[p.instrument] ?? { kind: p.group === 'strings' ? 'viola' : 'oboe', count: 2 };
-      for (let i = 0; i < k.count; i++) (p.group === 'strings' ? strings : winds).push({ p, kind: k.kind });
+    this.rnd = mulberry(20261201);
+    const map = sectionMap(parts);
+    const conductor = new THREE.Vector3(CENTER.x, 2.0, CENTER.z);
+    const stands = new THREE.Group();
+    this.rig.add(stands);
+    const seats = [...SEATS];
+    if (map.pno.part) seats.push({ sec: 'pno', kind: 'piano', ang: -42, r: 3.55, y: 0 });
+    for (const s of seats) {
+      const sm = map[s.sec] ?? { part: null };
+      const pos = polar(s.ang, s.r, s.y);
+      const group: 'strings' | 'winds' = ['v1', 'v2', 'va', 'vc', 'cb'].includes(s.sec) ? 'strings' : 'winds';
+      const m = buildMusician(this.lib, s.kind, sm.part, group, pos, s.ang, conductor, this.rig, this.rnd);
+      (m as Musician & { forteOnly?: boolean }).forteOnly = sm.forteOnly;
+      this.musicians.push(m);
     }
-    this.seat(strings, -1);
-    this.seat(winds, 1);
-  }
-
-  /**
-   * 반원 줄에 앉히기. side -1 = 왼쪽(현악), 1 = 오른쪽.
-   * 줄마다 반지름이 커지고(뒤로), 같은 악기는 붙어 앉는다. 팀파니는 맨 뒤 단, 피아노는 앞 오른쪽.
-   */
-  private seat(list: { p: Part; kind: Kind }[], side: number): void {
-    const rows = [
-      { r: 2.3, n: 5, y: 0 },
-      { r: 3.3, n: 7, y: 0 },
-      { r: 4.4, n: 8, y: 0 },
-      { r: 5.4, n: 9, y: 0.18 },
-    ];
-    const special = list.filter((x) => x.kind === 'timpani' || x.kind === 'piano');
-    const normal = list.filter((x) => !special.includes(x));
-    let row = 0;
-    let idx = 0;
-    for (const it of normal) {
-      if (idx >= rows[row].n) {
-        row = Math.min(rows.length - 1, row + 1);
-        idx = 0;
-      }
-      const R = rows[row];
-      // 가운데(지휘자 정면)는 비우고 바깥으로: 각도 8° ~ 78°
-      const a = (10 + (idx + 0.5) * (66 / R.n)) * DEG * side;
-      this.addMusician(it.p, it.kind, new THREE.Vector3(Math.sin(a) * R.r, R.y, 0.6 - Math.cos(a) * R.r));
-      idx++;
-    }
-    for (const it of special) {
-      const pos = it.kind === 'timpani' ? new THREE.Vector3(1.6 * side, 0.36, -5.2) : new THREE.Vector3(3.3 * side, 0, -0.2);
-      this.addMusician(it.p, it.kind, pos);
-    }
-  }
-
-  private addMusician(part: Part, kind: Kind, pos: THREE.Vector3): void {
-    const M = this.mats;
-    const root = new THREE.Group();
-    root.position.copy(pos);
-    // 지휘자를 바라보게
-    root.lookAt(new THREE.Vector3(0, pos.y, 2.6));
-    const standing = kind === 'bass' || kind === 'timpani';
-    const seatY = standing ? 0 : 0.45;
-
-    if (!standing && kind !== 'piano') {
-      const chair = box(0.42, 0.06, 0.42, M.chair);
-      chair.position.set(0, 0.44, -0.05);
-      const back = box(0.42, 0.45, 0.04, M.chair);
-      back.position.set(0, 0.7, -0.26);
-      root.add(chair, back);
-      // 보면대
-      const stand = new THREE.Group();
-      const pole = cyl(0.012, 0.012, 1.0, M.black);
-      pole.position.y = 0.5;
-      const desk = box(0.42, 0.3, 0.015, M.black);
-      desk.position.y = 1.05;
-      desk.rotation.x = -0.35;
-      stand.add(pole, desk);
-      stand.position.set(0, 0, 0.55);
-      root.add(stand);
-    }
-
-    const body = new THREE.Group();
-    body.position.y = standing ? 0.85 : seatY + 0.05;
-    // 몸통 · 셔츠 · 머리
-    const torso = cyl(0.17, 0.2, 0.6, M.suit);
-    torso.position.y = 0.3;
-    const shirt = box(0.1, 0.4, 0.02, M.shirt);
-    shirt.position.set(0, 0.36, 0.17);
-    const head = sphere(0.11, M.skin);
-    head.position.y = 0.73;
-    const hair = sphere(0.115, M.hair);
-    hair.position.set(0, 0.76, -0.02);
-    hair.scale.set(1, 0.8, 1);
-    body.add(torso, shirt, head, hair);
-    if (standing) {
-      const legs = cyl(0.14, 0.12, 0.85, M.suit);
-      legs.position.y = -0.42;
-      body.add(legs);
-    } else {
-      const thighs = box(0.32, 0.12, 0.38, M.suit);
-      thighs.position.set(0, 0, 0.15);
-      const shins = box(0.3, 0.45, 0.12, M.suit);
-      shins.position.set(0, -0.22, 0.32);
-      body.add(thighs, shins);
-    }
-    root.add(body);
-
-    // 왼팔(악기 잡는 팔)은 고정, 오른팔(arm)을 움직인다
-    const arm = new THREE.Group();
-    arm.position.set(0.2, 0.55, 0.02);
-    const upper = cyl(0.045, 0.04, 0.32, M.suit);
-    upper.position.y = -0.15;
-    const hand = sphere(0.045, M.skin);
-    hand.position.y = -0.33;
-    arm.add(upper, hand);
-    body.add(arm);
-    const leftArm = cyl(0.045, 0.04, 0.32, M.suit);
-    leftArm.position.set(-0.2, 0.42, 0.1);
-    leftArm.rotation.x = -0.9;
-    body.add(leftArm);
-
-    const inst = new THREE.Group();
-    const strings = part.group === 'strings';
-    switch (kind) {
-      case 'violin':
-      case 'viola': {
-        // 턱 아래 바이올린 (왼쪽으로 뻗음) + 오른손 활
-        const s = kind === 'viola' ? 1.12 : 1;
-        const v = box(0.11 * s, 0.035, 0.3 * s, M.wood);
-        v.position.set(-0.17, 0.6, 0.18);
-        v.rotation.set(0.15, -0.9, 0.35);
-        inst.add(v);
-        const bow = cyl(0.006, 0.006, 0.6, M.bow);
-        bow.rotation.z = Math.PI / 2;
-        bow.position.set(-0.22, -0.33, 0.05);
-        arm.add(bow);
-        arm.rotation.set(-1.2, 0, 0.9);
-        break;
-      }
-      case 'cello':
-      case 'bass': {
-        const big = kind === 'bass';
-        const c = box(big ? 0.42 : 0.34, big ? 1.1 : 0.72, 0.16, M.wood);
-        c.position.set(0, big ? -0.25 : 0.05, 0.3);
-        c.rotation.x = -0.15;
-        const neck = box(0.05, big ? 0.55 : 0.4, 0.04, M.darkWood);
-        neck.position.set(0, big ? 0.55 : 0.6, 0.27);
-        inst.add(c, neck);
-        const bow = cyl(0.006, 0.006, 0.65, M.bow);
-        bow.rotation.z = Math.PI / 2;
-        bow.position.set(-0.25, -0.33, 0.05);
-        arm.add(bow);
-        arm.rotation.set(-0.9, 0, 0.5);
-        break;
-      }
-      case 'horn': {
-        const bell = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.03, 10, 24), M.brass);
-        bell.position.set(0.05, 0.45, 0.22);
-        bell.rotation.y = Math.PI / 2;
-        const flare = cyl(0.11, 0.03, 0.12, M.brass);
-        flare.position.set(0.2, 0.42, 0.18);
-        flare.rotation.z = Math.PI / 2;
-        inst.add(bell, flare);
-        arm.rotation.set(-1.0, 0, 0.3);
-        break;
-      }
-      case 'oboe': {
-        const o = cyl(0.015, 0.025, 0.55, M.black);
-        o.position.set(0, 0.48, 0.3);
-        o.rotation.x = 1.0;
-        inst.add(o);
-        arm.rotation.set(-1.0, 0, 0.4);
-        break;
-      }
-      case 'timpani': {
-        // 서 있는 연주자 앞 큰 북 두 개
-        for (const [x, r] of [
-          [-0.35, 0.33],
-          [0.35, 0.29],
-        ] as const) {
-          const kettle = new THREE.Mesh(new THREE.SphereGeometry(r, 24, 12, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), M.copper);
-          kettle.position.set(x, 0.85, 0.55);
-          const headM = cyl(r, r, 0.01, M.skinHead);
-          headM.position.set(x, 0.855, 0.55);
-          root.add(kettle, headM);
+    // 보면대: 현악은 두 사람이 하나(같은 줄 이웃끼리), 나머지는 한 사람에 하나
+    const strings = seats.map((s, i) => ({ s, m: this.musicians[i] }));
+    const used = new Set<number>();
+    strings.forEach(({ s, m }, i) => {
+      if (used.has(i) || s.kind === 'piano' || s.kind === 'timpani') return;
+      let pos = m.root.position.clone();
+      if (['violin', 'viola', 'cello'].includes(s.kind)) {
+        const j = strings.findIndex((o, k) => k > i && !used.has(k) && o.s.sec === s.sec && o.s.r === s.r);
+        if (j > 0 && Math.abs(strings[j].s.ang - s.ang) < 18) {
+          used.add(j);
+          pos = pos.add(strings[j].m.root.position).multiplyScalar(0.5);
         }
-        const mallet = cyl(0.008, 0.008, 0.35, M.darkWood);
-        mallet.position.set(0, -0.45, 0.05);
-        const ball = sphere(0.03, M.shirt);
-        ball.position.set(0, -0.62, 0.05);
-        arm.add(mallet, ball);
-        arm.rotation.set(-1.1, 0, 0.2);
-        break;
       }
-      case 'piano': {
-        const p = box(0.75, 0.3, 1.5, M.black);
-        p.position.set(0.1, 0.85, 0.95);
-        const lid = box(0.73, 0.02, 1.4, M.black);
-        lid.position.set(0.35, 1.25, 0.95);
-        lid.rotation.z = -0.6;
-        const keys = box(0.7, 0.03, 0.15, M.shirt);
-        keys.position.set(0.1, 0.78, 0.2);
-        root.add(p, lid, keys);
-        const bench = box(0.6, 0.08, 0.3, M.chair);
-        bench.position.set(0, 0.45, -0.1);
-        root.add(bench);
-        arm.rotation.set(-1.3, 0, 0);
-        break;
-      }
-    }
-    body.add(inst);
-    root.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) {
-        o.castShadow = true;
-        o.receiveShadow = true;
-      }
+      used.add(i);
+      const b = new THREE.Object3D();
+      // 보면대는 연주자 앞(지휘자 쪽)으로 0.62m, 판이 연주자를 봄
+      const toC = new THREE.Vector3(CENTER.x - pos.x, 0, CENTER.z - pos.z).normalize();
+      const dist = s.kind === 'cello' || s.kind === 'bass' ? 0.85 : 0.68;
+      b.position.copy(pos).addScaledVector(toC, dist);
+      b.lookAt(pos.x, b.position.y, pos.z); // +Z가 연주자 쪽
+      b.rotateY(Math.PI); // 판 앞면(-Z)이 연주자 쪽
+      if (s.kind === 'bass') b.position.y += 0.12;
+      stands.add(b);
+      this.lib.add('stand', b, s.kind === 'bass' ? new THREE.Matrix4().makeScale(1, 1.12, 1) : null);
+      this.lib.add('paper', b, s.kind === 'bass' ? new THREE.Matrix4().makeScale(1, 1.12, 1) : null);
+      this.lib.add('lamp', b, s.kind === 'bass' ? new THREE.Matrix4().makeScale(1, 1.12, 1) : null);
     });
-    this.cast.add(root);
-    this.musicians.push({ part: part.id, kind, root, body, arm, inst, phase: Math.random() * Math.PI * 2, strings, act: 0 });
+    this.rig.updateMatrixWorld(true);
+    this.lib.build(this.tier !== 'low');
   }
 
-  private resize(): void {
+  /** (선택) 마디 박 수 · 못갖춘마디 박 수 → 활 방향 (마디 첫 박 = 내림활) */
+  setMeter(beatsPerBar: number, anacrusis = 0): void {
+    this.beatsPerBar = Math.max(1, Math.round(beatsPerBar));
+    this.anacrusis = anacrusis;
+  }
+
+  /** (선택) 지휘 박이 들어온 순간. strength 0~1 (박 크기) */
+  ictus(strength = 0.6): void {
+    const t = performance.now() / 1000;
+    this.extIctusAt = t;
+    this.pulse(t, Math.min(1, Math.max(0.15, strength)));
+    // 기다리는 중에 박을 주면 = 준비 박 → 악기를 든다
+    this.alertUntil = t + 2.6;
+  }
+
+  private pulse(t: number, s: number): void {
+    this.nodAt = t;
+    this.nodAmp = s;
+    // 몇 명은 지휘자를 흘끗 봄
+    for (const m of this.musicians) if (this.rnd() < 0.3) (m as Musician & { glance?: number }).glance = t + 0.5 + this.rnd() * 0.5;
+  }
+
+  private applyTier(): void {
+    const dpr = window.devicePixelRatio || 1;
+    const shadows = this.tier !== 'low';
+    this.renderer.setPixelRatio(this.tier === 'high' ? Math.min(dpr, 1.75) : this.tier === 'mid' ? Math.min(dpr, 1.25) : Math.min(dpr, 1));
+    this.key.castShadow = shadows;
+    const size = this.tier === 'high' ? 2048 : 1024;
+    if (this.key.shadow.mapSize.x !== size) {
+      this.key.shadow.mapSize.set(size, size);
+      this.key.shadow.map?.dispose();
+      this.key.shadow.map = null as unknown as THREE.WebGLRenderTarget;
+    }
+    this.lib.setShadows(shadows);
+    if (this.hall.dust) this.hall.dust.visible = this.tier !== 'low';
+    if (this.tier === 'high') {
+      if (!this.composer) {
+        this.composer = new EffectComposer(this.renderer);
+        this.composer.addPass(new RenderPass(this.scene, this.camera));
+        this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.42, 0.55, 0.86);
+        this.composer.addPass(this.bloom);
+        this.composer.addPass(new OutputPass());
+      }
+    } else if (this.composer) {
+      this.composer.dispose();
+      this.composer = null;
+      this.bloom = null;
+    }
+    this.resize(true);
+  }
+
+  private resize(force = false): void {
     const r = this.canvas.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) return;
+    if (!force && r.width === this.w && r.height === this.h) return;
     this.w = r.width;
     this.h = r.height;
     this.renderer.setSize(this.w, this.h, false);
+    if (this.composer) {
+      this.composer.setPixelRatio(this.renderer.getPixelRatio());
+      this.composer.setSize(this.w, this.h);
+      // 빛 번짐은 반 해상도로 (가볍게)
+      this.bloom?.resolution.set(this.w / 2, this.h / 2);
+    }
     const aspect = this.w / this.h;
     this.camera.aspect = aspect;
-    // 세로 화면(폰)이면 뒤로 물러나 오케스트라가 다 보이게
-    this.camera.fov = aspect < 1 ? 72 : 50;
-    this.camera.position.set(0, aspect < 1 ? 2.6 : 2.05, aspect < 1 ? 4.6 : 3.3);
-    this.camera.lookAt(0, 0.85, -1.6);
+    this.portrait = aspect < 1;
+    // 세로 화면(폰)이면 더 높이 · 뒤로 물러나 오케스트라가 다 보이게
+    this.camera.fov = this.portrait ? 64 : aspect < 1.4 ? 58 : 52;
     this.camera.updateProjectionMatrix();
   }
 
@@ -417,94 +405,226 @@ export class Orchestra3D {
   /** 매 프레임: 연주 상태에 맞춰 단원을 움직이고 그린다 */
   update(f: OrchestraFrame): void {
     if (!this.running || this.canvas.hidden || document.hidden) return;
-    if (this.w < 2) this.resize();
-    const now = performance.now() / 1000;
-    const beat = Number.isFinite(f.beat) ? f.beat : 0;
-    const lvl = 0.25 + 0.75 * f.level;
+    this.resize();
+    const t = performance.now() / 1000;
+    const dt = Math.min(0.1, Math.max(0.001, t - this.lastT));
+    this.lastT = t;
+    this.measure(dt);
+
+    const finite = Number.isFinite(f.beat) && f.beat > -1e6;
+    const beat = finite ? f.beat : this.lastBeat;
+    if (finite) this.lastBeat = beat;
+    const playing = f.playing;
+    const level = Math.min(1, Math.max(0, f.level));
+
+    // 박 숫자가 바뀌면 = 박 (main.ts가 ictus()를 부르면 그쪽을 씀)
+    const bi = Math.floor(beat);
+    if (playing && finite && bi !== this.lastBeatInt) {
+      if (this.lastBeatInt > -Infinity && t - this.extIctusAt > 2.5) this.pulse(t, 0.3 + 0.6 * level);
+      this.lastBeatInt = bi;
+    }
+    if (!playing) this.lastBeatInt = finite ? bi : -Infinity;
+    const age = t - this.nodAt;
+    const nod = age < 0.45 ? Math.sin((age / 0.45) * Math.PI) * this.nodAmp : 0;
+    const flash = age < 1.2 ? Math.exp(-age / 0.22) * this.nodAmp : 0;
+
+    // 기다림: 1.2초 넘게 박이 없으면 악기를 내림. 준비 박(ictus)을 받으면 듦
+    if (playing) this.waitSince = -1;
+    else if (this.waitSince < 0) this.waitSince = t;
+    const waited = playing ? 0 : t - this.waitSince;
+    const alert = t < this.alertUntil;
+
+    // 겨눈 곳 → 강조
+    const aimIn = f.aimDeg ?? this.debugAimDeg ?? undefined;
+    const aimGiven = typeof aimIn === 'number' && Number.isFinite(aimIn);
+    if (aimGiven) this.aimSmooth += ((aimIn as number) - this.aimSmooth) * (1 - Math.exp(-dt * 8));
+    this.hlGroup = f.bias > 0 ? 'strings' : f.bias < 0 ? 'winds' : null;
+    const aimOn = aimGiven ? Math.abs(this.aimSmooth) > 6 || f.bias !== 0 : this.hlGroup !== null;
+
+    const ctx: AnimCtx = { t, dt, beat, spb: f.spb, playing, level, bowU: this.bowU(beat, playing), nod };
+    // 처음부터 다시 하면(마지막 음 기록이 비면) 음 세기도 처음으로
+    if (f.lastPlayed.size === 0)
+      for (const m of this.musicians) {
+        m.noteCount = 0;
+        m.lastNote = -Infinity;
+      }
+    const started = this.musicians.some((m) => m.noteCount > 0);
+    const hlCenter = new THREE.Vector3();
+    let hlSum = 0;
     for (const m of this.musicians) {
-      const last = f.lastPlayed.get(m.part) ?? -Infinity;
-      const since = f.nowA - last;
-      // 음이 시작되고 잠깐 동안 "연주 중" (현악은 길게 이어지므로 1.2박 정도)
-      const target = f.playing && since < Math.max(0.6, f.spb * 1.4) ? 1 : 0;
-      m.act += (target - m.act) * 0.12;
-      const sideBoost = m.strings ? 1 + 0.35 * Math.max(0, f.bias) : 1 + 0.35 * Math.max(0, -f.bias);
-      const amp = m.act * lvl * sideBoost;
-      // 몸: 박에 맞춰 살짝 흔들림 (연주 중일 때만 크게)
-      m.body.rotation.z = Math.sin(beat * Math.PI + m.phase) * 0.04 * (0.3 + amp);
-      m.body.rotation.x = 0.05 * amp * Math.sin(beat * Math.PI * 2 + m.phase);
-      switch (m.kind) {
-        case 'violin':
-        case 'viola':
-        case 'cello':
-        case 'bass': {
-          // 활: 박마다 한 번 왕복 (밀고 당기기). 기다리는 중이면 활을 든 채 멈춤
-          const base = m.kind === 'violin' || m.kind === 'viola' ? 0.9 : 0.5;
-          const stroke = Math.sin(beat * Math.PI) * 0.45 * amp;
-          m.arm.rotation.z = base + stroke;
-          m.arm.rotation.y = stroke * 0.4;
-          break;
-        }
-        case 'horn':
-        case 'oboe': {
-          // 소리가 날 때 악기를 들어 올림
-          m.inst.rotation.x = -0.25 * m.act;
-          m.inst.position.y = 0.04 * m.act;
-          m.arm.rotation.x = -1.0 - 0.3 * m.act;
-          break;
-        }
-        case 'timpani': {
-          // 음이 시작되는 순간 내려치고 다시 듦
-          const k = since >= 0 && since < 0.25 ? Math.sin((since / 0.25) * Math.PI) : 0;
-          const ready = f.playing ? 0.35 : 0.1;
-          m.arm.rotation.x = -1.1 - ready + 0.55 * k * lvl;
-          break;
-        }
-        case 'piano': {
-          m.arm.rotation.x = -1.3 + 0.12 * amp * Math.abs(Math.sin(now * 9 + m.phase));
-          break;
+      const ext = m as Musician & { forteOnly?: boolean; glance?: number };
+      // 새 음 감지
+      const last = m.part ? f.lastPlayed.get(m.part) ?? -Infinity : -Infinity;
+      const playsNow = !ext.forteOnly || level > 0.62;
+      if (last > m.lastNote) {
+        m.lastNote = last;
+        if (playsNow) {
+          m.noteCount++;
+          m.noteAt = t + (last - f.nowA);
+          m.hitHand = -m.hitHand;
+          if (m.slide) m.slideT = 0.02 + this.rnd() * 0.3;
         }
       }
+      const since = f.nowA - last;
+      const hold = m.group === 'strings' ? Math.max(0.7, f.spb * 1.8) : Math.max(0.45, f.spb * 1.3);
+      const sounding = playing && playsNow && since > -0.15 && since < hold;
+      m.act += ((sounding ? 1 : 0) - m.act) * (1 - Math.exp(-dt * 7));
+      // 악기를 드는지
+      let ready = 0;
+      if (m.part && playsNow) {
+        const always = m.group === 'strings' || m.kind === 'timpani' || m.kind === 'piano';
+        const recent = since < f.spb * 8 + 0.3;
+        if (playing) {
+          // 관악: 최근 8박 안에 불었으면 든 채로, 오래 쉬면 내림. 곡 첫머리(아직 한 음도 안 냄)는 든 채로 기다림
+          ready = always || recent || (m.noteCount === 0 && beat < 6 && m.ready > 0.5) ? 1 : 0;
+        } else if (alert) {
+          // 준비 박: 곡 시작 전이면 모두, 중간이면 현악 · 최근에 분 관악이 악기를 듦
+          ready = always || recent || !started ? 1 : 0;
+        } else ready = waited < 1.2 ? (m.ready > 0.5 ? 1 : 0) : 0;
+      }
+      m.readyT = ready;
+      // 세게 → 벨 업
+      const ft = playing && m.act > 0.3 ? Math.min(1, Math.max(0, (level - 0.55) / 0.3)) : 0;
+      m.forte += (ft - m.forte) * (1 - Math.exp(-dt * 3));
+      // 강조 (겨눈 곳)
+      let hl = 0;
+      if (aimGiven && aimOn) hl = Math.max(0, 1 - Math.abs(m.angle - this.aimSmooth) / 20);
+      else if (!aimGiven && this.hlGroup) hl = m.group === this.hlGroup ? 1 : 0;
+      m.hl += (hl - m.hl) * (1 - Math.exp(-dt * 5));
+      if (m.hl > 0.3) {
+        hlCenter.add(m.root.position);
+        hlSum++;
+      }
+      // 시선: 연주 중엔 주로 악보, 강조되면 · 기다리면 · 흘끗 보면 지휘자
+      const glancing = (ext.glance ?? 0) > t;
+      m.lookT = !playing ? (alert || waited > 0.4 ? 1 : 0.7) : Math.min(1, 0.12 + 0.85 * m.hl + (glancing ? 0.7 : 0));
+      animate(m, ctx);
     }
-    // 겨눈 쪽 조명
-    const tgtL = 10 + 30 * Math.max(0, f.bias) + 10 * f.level;
-    const tgtR = 10 + 30 * Math.max(0, -f.bias) + 10 * f.level;
-    this.leftLight.intensity += (tgtL - this.leftLight.intensity) * 0.08;
-    this.rightLight.intensity += (tgtR - this.rightLight.intensity) * 0.08;
-    this.renderer.render(this.scene, this.camera);
+
+    // 조명: 섹션 스폿은 셈여림 · 박에 맞춰 숨쉬고, 겨눈 쪽은 더 밝게
+    for (const s of this.spots) {
+      const boost = !aimGiven && this.hlGroup ? (s.group === this.hlGroup ? 1.9 : 0.35) : aimGiven && aimOn ? 0.55 + 1.1 * Math.max(0, 1 - Math.abs(s.ang - this.aimSmooth) / 40) : 1;
+      const tgt = s.base * (0.55 + 0.6 * level) * boost * (playing ? 1 : 0.75) * (1 + 0.45 * flash);
+      s.light.intensity += (tgt - s.light.intensity) * (1 - Math.exp(-dt * 6));
+      (s.beam.material as THREE.MeshBasicMaterial).opacity = 0.025 + s.light.intensity * 0.0011;
+    }
+    // 따라다니는 스폿
+    const fw = this.follow;
+    const want = aimOn ? 1 : 0;
+    fw.amount += (want - fw.amount) * (1 - Math.exp(-dt * 4));
+    if (hlSum > 0) fw.target.lerp(hlCenter.multiplyScalar(1 / hlSum).setY(0.6), 1 - Math.exp(-dt * 6));
+    fw.light.target.position.copy(fw.target);
+    fw.light.intensity = fw.amount * (30 + 18 * level) * (1 + 0.5 * flash);
+    const fromF = fw.light.position;
+    aimBeam(fw.beam, fromF, fw.target, 1.0);
+    (fw.beam.material as THREE.MeshBasicMaterial).opacity = fw.amount * (0.05 + 0.04 * flash);
+    // 겨눈 곳이 있으면 전체 조명을 조금 낮춰 그쪽이 도드라지게
+    this.key.intensity = (1.2 + 0.5 * level + 0.25 * flash) * (1 - 0.3 * fw.amount);
+
+    // 카메라: 지휘대 위 눈높이, 천천히 숨쉬듯 흔들리고 겨눈 쪽을 살짝 봄, 박마다 아주 조금 앞으로
+    const aimLook = aimGiven ? this.aimSmooth : f.bias * 25;
+    const look = new THREE.Vector3(-Math.sin((aimLook * Math.PI) / 180) * (this.portrait ? 0.4 : 0.9), 0.75, -1.2);
+    if (this.portrait) this.camera.position.set(Math.sin(t * 0.13) * 0.08, 4.6 + Math.sin(t * 0.21) * 0.04, CENTER.z + 4.4 - nod * 0.05);
+    else this.camera.position.set(Math.sin(t * 0.13) * 0.06, 2.55 + Math.sin(t * 0.21) * 0.03, CENTER.z + 1.25 - nod * 0.04);
+    if (this.portrait) look.set(look.x, 0.4, -0.2);
+    this.camera.lookAt(look);
+    if (this.debugCam) {
+      this.camera.position.set(...this.debugCam.pos);
+      this.camera.lookAt(...this.debugCam.look);
+    }
+    this.hall.update(t);
+
+    this.rig.updateMatrixWorld(true);
+    this.lib.sync();
+    this.renderer.info.reset();
+    if (this.composer) this.composer.render();
+    else this.renderer.render(this.scene, this.camera);
+    this.calls = this.renderer.info.render.calls;
+    this.tris = this.renderer.info.render.triangles;
+  }
+
+  /** 활 위치 0~1: 마디 첫 박 = 내림활(손잡이 → 끝), 다음 박 올림활… 홀수 박 마디는 둘째 박부터 끝까지 한 번에 올림 */
+  private bowU(beat: number, playing: boolean): number {
+    if (!playing) return 0.5;
+    const n = this.beatsPerBar;
+    const pos = (((beat - this.anacrusis) % n) + n) % n;
+    let down: boolean;
+    let frac: number;
+    if (n % 2 === 0 || n === 1) {
+      const k = Math.floor(pos);
+      down = k % 2 === 0;
+      frac = pos - k;
+    } else if (pos < 1) {
+      down = true;
+      frac = pos;
+    } else {
+      down = false;
+      frac = (pos - 1) / (n - 1);
+    }
+    // 대부분 일정한 속도, 방향 바꿀 때만 살짝 느려짐
+    const e = 0.65 * frac + 0.35 * (0.5 - 0.5 * Math.cos(Math.PI * frac));
+    return down ? e : 1 - e;
+  }
+
+  /** 프레임 시간 → fps, 느리면 화질 한 단계 낮춤 */
+  private measure(dt: number): void {
+    this.frames.push(dt);
+    if (this.frames.length < 90) return;
+    const avg = this.frames.reduce((a, b) => a + b, 0) / this.frames.length;
+    this.frames = [];
+    this.fpsNow = 1 / avg;
+    if (this.tierFixed) return;
+    if (avg > 1 / 38 && this.tier !== 'low') {
+      this.tier = this.tier === 'high' ? 'mid' : 'low';
+      this.applyTier();
+    }
   }
 }
 
-// ---------------------------------------------------------------------------
-// 도형 · 재질
-// ---------------------------------------------------------------------------
-function box(w: number, h: number, d: number, m: THREE.Material): THREE.Mesh {
-  return new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
-}
-function cyl(rt: number, rb: number, h: number, m: THREE.Material): THREE.Mesh {
-  return new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, 14), m);
-}
-function sphere(r: number, m: THREE.Material): THREE.Mesh {
-  return new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12), m);
+/** 곡의 파트 → 섹션별 소리 파트 */
+function sectionMap(parts: Part[]): Record<string, SecMap> {
+  const by = (inst: string): Part[] => parts.filter((p) => p.instrument === inst);
+  const vn = by('violin');
+  const ens = by('string_ensemble_1')[0];
+  const vc = by('cello')[0];
+  const cb = by('contrabass')[0];
+  const ob = by('oboe')[0];
+  const hn = by('french_horn');
+  const timp = by('timpani')[0];
+  const pno = by('acoustic_grand_piano')[0];
+  const anyStr = parts.find((p) => p.group === 'strings');
+  const anyWind = parts.find((p) => p.group === 'winds' && p.instrument !== 'timpani' && p.instrument !== 'acoustic_grand_piano');
+  const id = (p: Part | undefined): string | null => p?.id ?? null;
+  const v1 = vn[0] ?? ens ?? anyStr;
+  const v2 = vn[1] ?? ens ?? v1;
+  const wind = ob ?? anyWind;
+  return {
+    v1: { part: id(v1) },
+    v2: { part: id(v2) },
+    va: { part: id(ens ?? v2) },
+    vc: { part: id(vc ?? cb ?? ens) },
+    cb: { part: id(cb ?? vc) },
+    ob: { part: id(ob) },
+    // 플루트 · 클라리넷 · 바순은 오보에(없으면 다른 관악) 소리를 함께 낸다고 보고 같이 움직임
+    fl: { part: id(wind) },
+    cl: { part: id(wind) },
+    bn: { part: id(ob ?? (hn[0] ? undefined : anyWind)) },
+    hn: { part: id(hn[0]) },
+    tp: { part: id(hn[0]), forteOnly: true },
+    tb: { part: id(hn[1] ?? hn[0]), forteOnly: true },
+    timp: { part: id(timp) },
+    pno: { part: id(pno) },
+  };
 }
 
-/** 나무 바닥 무늬 (캔버스로 그림) */
-function woodFloorTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = c.height = 256;
-  const g = c.getContext('2d')!;
-  for (let i = 0; i < 16; i++) {
-    const l = 38 + ((i * 37) % 11);
-    g.fillStyle = `hsl(28, 45%, ${l}%)`;
-    g.fillRect(0, i * 16, 256, 16);
-    g.fillStyle = 'rgba(0,0,0,0.25)';
-    g.fillRect(0, i * 16, 256, 1);
-    g.fillRect(((i * 97) % 200) + 20, i * 16, 1, 16);
-  }
-  for (let i = 0; i < 300; i++) {
-    g.fillStyle = `rgba(60,30,10,${Math.random() * 0.12})`;
-    g.fillRect(Math.random() * 256, Math.random() * 256, 30 + Math.random() * 60, 1);
-  }
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
+/** 같은 곡이면 늘 같은 얼굴 · 머리색이 나오도록 고정 씨앗 난수 */
+function mulberry(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
