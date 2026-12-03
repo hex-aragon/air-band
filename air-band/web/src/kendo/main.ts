@@ -41,7 +41,15 @@ interface Stage {
   techs: Tech[];
   boss: number; // 대장 기술 수 (0 = 대장 없음)
 }
-const STAGE: Stage[] = [
+/** 쉬운 모드 단계: 머리(세로) · 허리(가로)만 */
+const SIMPLE_STAGE: Stage[] = [
+  { count: 6, speed: 1.9, every: 2.6, techs: ['men'], boss: 0 },
+  { count: 9, speed: 2.2, every: 2.3, techs: ['men', 'do'], boss: 2 },
+  { count: 12, speed: 2.6, every: 2.0, techs: ['men', 'do'], boss: 3 },
+  { count: 14, speed: 3.0, every: 1.8, techs: ['men', 'do'], boss: 4 },
+  { count: 16, speed: 3.4, every: 1.6, techs: ['men', 'do'], boss: 5 },
+];
+const FULL_STAGE: Stage[] = [
   // 실제 검도를 배우는 순서: 머리 → 손목 → 허리 → 찌름
   { count: 6, speed: 1.9, every: 2.6, techs: ['men'], boss: 0 },
   { count: 9, speed: 2.3, every: 2.3, techs: ['men', 'kote'], boss: 2 },
@@ -100,6 +108,16 @@ let strict = (() => {
     return true;
   }
 })();
+// [설명] 쉬운 모드(기본): 머리 = 세로로 내려베기, 허리 = 가로로 베기. 기술 두 개만, 깃발 판정 없음.
+//   정식 검도 모드: 머리 · 손목 · 허리 · 찌름 + 심판 깃발.
+let simple = (() => {
+  try {
+    return localStorage.getItem('airband.kendo.simple') !== '0';
+  } catch {
+    return true;
+  }
+})();
+const stages = () => (simple ? SIMPLE_STAGE : FULL_STAGE);
 const DEBUG = new URLSearchParams(location.search).has('debug');
 
 // ---------------------------------------------------------------------------
@@ -150,6 +168,7 @@ if (!scene) {
 
 const conn = new AirBandConnection();
 const detector = new SwingDetector();
+detector.simple = simple;
 
 // ---------------------------------------------------------------------------
 // 소리 (합성: 휙 · 탁 · 쿵)
@@ -232,8 +251,8 @@ function beginStage(n: number): void {
   spawned = 0;
   bossSpawned = false;
   nextSpawnAt = performance.now() + 2200;
-  const st = STAGE[n];
-  const newTech = n === 0 ? '기본: 머리치기' : n === 1 ? '새 기술: 손목' : n === 2 ? '새 기술: 허리' : n === 3 ? '새 기술: 찌름' : '';
+  const st = stages()[n];
+  const newTech = simple ? (n === 0 ? '머리 = 세로로 내려베기' : n === 1 ? '새 기술: 허리 = 가로로 베기' : '') : n === 0 ? '기본: 머리치기' : n === 1 ? '새 기술: 손목' : n === 2 ? '새 기술: 허리' : n === 3 ? '새 기술: 찌름' : '';
   banner(`${n + 1}단계`, [newTech, st.boss ? '끝에 대장 등장!' : ''].filter(Boolean).join(' · '));
 }
 
@@ -241,7 +260,7 @@ function startPractice(): void {
   void ac.resume();
   mode = 'practice';
   monsters = [];
-  practiceQueue = ['men', 'kote', 'do', 'tsuki'];
+  practiceQueue = simple ? ['men', 'do'] : ['men', 'kote', 'do', 'tsuki'];
   combo = 0;
   banner('기술 연습', '몬스터가 칠 거리(초록 고리)에서 기다립니다. 표지판의 기술을 쓰세요');
   spawnPractice();
@@ -266,7 +285,7 @@ function makeMonster(kind: MonsterKind, seq: Tech[], speed: number, x: number, w
 }
 
 function spawnNext(now: number): void {
-  const st = STAGE[stage];
+  const st = stages()[stage];
   if (spawned < st.count) {
     if (now < nextSpawnAt) return;
     const tech = st.techs[Math.floor(Math.random() * st.techs.length)];
@@ -315,7 +334,7 @@ function strike(tech: Tech, power = 0.7, source: 'stick' | 'key' | 'touch' = 'ke
     combo = 0;
     sfx.wrong();
     popText(target, `✗ ${TECH_INFO[want].name}!`, '#fbbf24');
-    hint(`${TECH_INFO[tech].name}이 아니라 <b style="color:${TECH_INFO[want].color}">${TECH_INFO[want].name}</b> — ${TECH_INFO[want].how}`);
+    hint(`${TECH_INFO[tech].name}이 아니라 <b style="color:${TECH_INFO[want].color}">${TECH_INFO[want].name}</b> — ${simple && (want === 'men' || want === 'do') ? SIMPLE_INFO[want].how : TECH_INFO[want].how}`);
     return;
   }
   // 심판 깃발: 스틱이면 품질 3가지, 키보드 · 터치는 2개(한판)로 친다. 기합을 넣었으면 기검체 일치
@@ -379,6 +398,7 @@ function missingTip(tech: Tech, q: Quality): string {
   const t = TECH_INFO[tech];
   if (!q.lift) return `<b>${t.name}</b>: 치기 전에 칼끝을 더 크게 들어 보세요 (振りかぶり)`;
   if (!q.speed) return `<b>${t.name}</b>: 더 빠르고 힘 있게 — 손목을 짜듯이 "탁!" 끊어 치기`;
+  if (simple && (tech === 'men' || tech === 'do')) return `<b>${t.name}</b>: ${SIMPLE_INFO[tech].how}`;
   return `<b>${t.name}</b>: 칼끝이 ${tech === 'men' ? '상대 머리 높이' : tech === 'kote' ? '손목 높이(조금 아래)' : tech === 'do' ? '옆 아래 허리' : '목(정면)'}에서 멈추게`;
 }
 
@@ -530,11 +550,17 @@ function showGuide(tech: Tech | null): void {
   for (const c of document.querySelectorAll<HTMLElement>('.guide [data-tech]')) c.classList.toggle('want', c.dataset.tech === tech);
 }
 
+/** 쉬운 모드 설명 · 키 */
+const SIMPLE_INFO = {
+  men: { how: '스틱을 세로로 곧게 위 → 아래로 휘두르기', key: '↑ ↓ 또는 W S', arrow: '⬇' },
+  do: { how: '스틱을 가로로 옆으로 베기 (왼쪽 · 오른쪽 아무 쪽이나)', key: '← → 또는 A D', arrow: '↔' },
+};
+
 function buildGuide(): void {
   const g = $('guide');
-  g.innerHTML = (Object.keys(TECH_INFO) as Tech[])
+  g.innerHTML = ((simple ? ['men', 'do'] : Object.keys(TECH_INFO)) as Tech[])
     .map((t) => {
-      const i = TECH_INFO[t];
+      const i = simple ? { ...TECH_INFO[t], ...SIMPLE_INFO[t as 'men' | 'do'] } : TECH_INFO[t];
       return `<button data-tech="${t}" style="--c:${i.color}"><b>${i.arrow} ${i.name} <i>${i.hanja}</i></b><small>${i.how}</small><kbd>${i.key}</kbd></button>`;
     })
     .join('');
@@ -553,7 +579,7 @@ detector.onSwing = (s: Swing) => {
     sfx.whoosh(s.power);
     return;
   }
-  strike(s.tech, s.power, 'stick', s.quality);
+  strike(s.tech, s.power, 'stick', simple ? undefined : s.quality);
   if (DEBUG) {
     const i = s.info;
     $('dbg').textContent = `${s.tech} 들기 ${i.lift.toFixed(0)}° 내림 ${i.de.toFixed(0)}° 좌우 ${i.dh.toFixed(0)}° 끝(${i.endH.toFixed(0)},${i.endE.toFixed(0)}) 속도 ${i.rate.toFixed(0)}°/s ${i.g.toFixed(2)}g`;
@@ -597,7 +623,9 @@ const KEY_TECH: Record<string, Tech> = { arrowup: 'men', w: 'men', arrowdown: 'k
 window.addEventListener('keydown', (ev) => {
   if (ev.repeat || ev.metaKey || ev.ctrlKey || ev.altKey) return;
   const k = ev.key.toLowerCase();
-  const tech = KEY_TECH[k];
+  let tech: Tech | undefined = KEY_TECH[k];
+  if (simple && tech === 'kote') tech = 'men';
+  if (simple && tech === 'tsuki') tech = undefined;
   if (tech) {
     ev.preventDefault();
     strike(tech, 0.7, 'key');
@@ -619,6 +647,10 @@ canvas.addEventListener('pointerup', (ev) => {
   const dy = ev.clientY - down.y;
   down = null;
   const len = Math.hypot(dx, dy);
+  if (simple) {
+    if (len < 25) return;
+    return strike(Math.abs(dx) > Math.abs(dy) ? 'do' : 'men', 0.7, 'touch');
+  }
   if (len < 25) return strike('tsuki', 0.6, 'touch');
   if (Math.abs(dx) > Math.abs(dy) * 1.2) return strike('do', 0.7, 'touch');
   if (dy > 0) return strike(Math.abs(dx) > dy * 0.45 ? 'kote' : 'men', 0.7, 'touch');
@@ -626,9 +658,24 @@ canvas.addEventListener('pointerup', (ev) => {
 });
 
 function renderOpts(): void {
+  $('opt-simple').textContent = simple ? '🟢 쉬운 모드 — 머리(세로) · 허리(가로)만' : '🥋 정식 검도 — 머리 · 손목 · 허리 · 찌름';
+  $('opt-strict').hidden = simple;
+  $('rules-simple').hidden = !simple;
+  $('rules-full').hidden = simple;
   $('opt-strict').textContent = strict ? '⚖️ 판정: 정식 (깃발 2개 = 한판)' : '⚖️ 판정: 쉬움 (기술만 맞으면)';
   $('opt-kiai').textContent = kiai.on ? '🎤 기합 켜짐 — 칠 때 "머리!"' : '🎤 기합 켜기 (마이크)';
 }
+$('opt-simple').addEventListener('click', () => {
+  simple = !simple;
+  detector.simple = simple;
+  try {
+    localStorage.setItem('airband.kendo.simple', simple ? '1' : '0');
+  } catch {
+    // 저장 불가
+  }
+  buildGuide();
+  renderOpts();
+});
 $('opt-strict').addEventListener('click', () => {
   strict = !strict;
   try {

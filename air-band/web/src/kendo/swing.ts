@@ -116,8 +116,43 @@ export function classify(win: MotionSample[]): Omit<Swing, 't'> | null {
     : { tech: 'men', power, quality: { lift: false, speed, target: false }, info };
 }
 
+/** 쉬운 모드에서 휘두름으로 보는 마지막 구간 (ms) — 그 앞의 들어 올리기는 빼고 베는 순간만 본다 */
+const SIMPLE_SEG_MS = 320;
+/** 쉬운 모드: 이만큼(°)은 움직여야 휘두름 */
+const SIMPLE_MIN_DEG = 20;
+/** 쉬운 모드: 베는 순간 회전 속도가 이만큼(°/s)은 돼야 휘두름 — 옆으로 천천히 칼을 가져가는 준비 동작은 무시 */
+const SIMPLE_MIN_RATE = 220;
+
+/**
+ * 쉬운 모드 (2026-12-02, 사용자 요청 "머리는 세로로 휘두르면, 허리는 가로로 베면"):
+ *   기술은 머리 · 허리 두 개뿐. 베는 순간(마지막 0.32초)에 칼끝이 위아래로 더 움직였으면 머리, 좌우로 더 움직였으면 허리.
+ *   멈춘 높이 · 들어 올린 높이는 안 본다. 품질은 늘 통과.
+ */
+export function classifySimple(win: MotionSample[]): Omit<Swing, 't'> | null {
+  if (win.length < 2) return null;
+  const end = win[win.length - 1];
+  let seg = win.filter((p) => p.t >= end.t - SIMPLE_SEG_MS);
+  if (seg.length < 3) seg = win.slice(-4);
+  const hs = seg.map((p) => p.h);
+  const es = seg.map((p) => p.e);
+  const hSpan = Math.max(...hs) - Math.min(...hs);
+  const eSpan = Math.max(...es) - Math.min(...es);
+  if (Math.max(hSpan, eSpan) < SIMPLE_MIN_DEG) return null;
+  let rate = 0;
+  for (let i = 1; i < seg.length; i++) rate = Math.max(rate, rateOf(seg[i - 1], seg[i]));
+  if (rate < SIMPLE_MIN_RATE) return null;
+  const g = Math.max(...win.map((p) => p.g));
+  const power = Math.max(0.15, Math.min(1, (g - 1) / 2.2 + rate / 900));
+  const top = seg.reduce((a, p) => (p.e > a.e ? p : a), seg[0]);
+  const info = { lift: top.e - seg[0].e, de: end.e - top.e, dh: end.h - seg[0].h, endE: end.e, endH: end.h, rate, g };
+  const quality = { lift: true, speed: true, target: true };
+  return { tech: hSpan > eSpan * 1.1 ? 'do' : 'men', power, quality, info };
+}
+
 export class SwingDetector {
   onSwing: (s: Swing) => void = () => {};
+  /** 쉬운 모드 (머리 = 세로, 허리 = 가로) */
+  simple = true;
   /** 친 뒤 중단세로 돌아와 0.3초 겨눔 (잔심) */
   onZanshin: (t: number) => void = () => {};
   /** 지금 중단세인지 (자세 표시용) */
@@ -196,7 +231,7 @@ export class SwingDetector {
     let win = this.log.filter((p) => p.t >= t - WINDOW_MS && p.t <= t + 1);
     // BLE가 패킷을 몰아서 주거나 화면이 버벅여 간격이 벌어지면 시간 창에 몇 개 안 남는다 → 직전 패킷 몇 개
     if (win.length < 5) win = this.log.filter((p) => p.t <= t + 1 && p.t >= t - 1200).slice(-10);
-    const c = classify(win);
+    const c = this.simple ? classifySimple(win) : classify(win);
     if (!c) return;
     this.lastAt = t;
     this.zanshinUntil = t + 1500;
