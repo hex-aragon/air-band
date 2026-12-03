@@ -19,6 +19,12 @@ export interface FileTrack {
   durationMs: number;
   bpm: number;
   addedAt: number;
+  /** 💿 로컬 앨범 곡이면 (localdir.ts) — 파일은 폴더에서 읽고, 여기엔 저장하지 않음 */
+  local?: import('./localdir').LocalSong;
+  artist?: string;
+  album?: string;
+  /** 표지 그림용 세기 모양 (분석 전이면 없음) */
+  shape?: number[];
 }
 
 interface FileData {

@@ -343,22 +343,44 @@ export function findBeats(a: Analysis, bpmHint?: number): void {
     for (let t = phase; t < a.durationMs; t += beatMs) s += peakNear(o, a, t, 1) + 0.5 * peakNear(o, a, t + beatMs / 2, 1);
     return s;
   };
-  let bestBeat = 60000 / bpm0;
-  let bestPhase = 0;
-  let bestScore = -Infinity;
-  const span = bpmHint ? 0.015 : 0.03;
-  for (let bpm = bpm0 * (1 - span); bpm <= bpm0 * (1 + span); bpm += bpm0 * 0.0005) {
-    const beatMs = 60000 / bpm;
-    for (let p = 0; p < 48; p++) {
-      const phase = (p / 48) * beatMs;
-      const s = scoreGrid(beatMs, phase);
-      if (s > bestScore) {
-        bestScore = s;
-        bestBeat = beatMs;
-        bestPhase = phase;
+  const refine = (center: number) => {
+    let r = { beatMs: 60000 / center, phase: 0, score: -Infinity };
+    const span = bpmHint ? 0.015 : 0.03;
+    for (let bpm = center * (1 - span); bpm <= center * (1 + span); bpm += center * 0.0005) {
+      const beatMs = 60000 / bpm;
+      for (let p = 0; p < 48; p++) {
+        const phase = (p / 48) * beatMs;
+        const s = scoreGrid(beatMs, phase);
+        if (s > r.score) r = { beatMs, phase, score: s };
+      }
+    }
+    return r;
+  };
+  // 박 하나에 걸린 onset 평균 (박 수가 다른 후보끼리 비교용)
+  const perBeat = (r: { beatMs: number; phase: number }) => {
+    let s = 0;
+    let n = 0;
+    for (let t = r.phase; t < a.durationMs; t += r.beatMs, n++) s += peakNear(o, a, t, 1);
+    return s / Math.max(1, n);
+  };
+  let best = refine(bpm0);
+  if (!bpmHint) {
+    // [설명] 자기상관은 셋잇단 관계(2/3 · 3/2배)를 헷갈릴 때가 있다 (예: 149 BPM 곡을 99로).
+    //   틀린 템포의 격자는 박 셋 중 하나가 엇박에 떨어져서 "박마다 onset 평균"이 낮다 → 확실히 높은 쪽으로 바꾼다.
+    //   느린 쪽(2/3)은 격자 점이 적어 원래 평균이 잘 높게 나오므로 더 엄격하게 본다.
+    const base = perBeat(best);
+    for (const [f, margin] of [[3 / 2, 1.12], [2 / 3, 1.35]]) {
+      const c = bpm0 * f;
+      if (c < 70 || c > 190) continue;
+      const r = refine(c);
+      if (perBeat(r) > base * margin) {
+        best = r;
+        break;
       }
     }
   }
+  const bestBeat = best.beatMs;
+  const bestPhase = best.phase;
 
   // ③ 박마다 ±50ms 안에서 onset에 가장 잘 맞는 어긋남을 찾고, 앞뒤 박과 부드럽게 이어 준다 (라이브 녹음의 템포 흔들림)
   const raw: number[] = [];
@@ -470,11 +492,16 @@ export function onsetChart(a: Analysis, level: Level, hands: 1 | 2 = 1): Chart {
   const stickThr = pick(stickScore, target.stick, 0.3);
   const kickThr = pick((c) => c.l, target.kick, 0.35);
 
+  // 조용한 마디(드럼이 빠진 브레이크 · 잔잔한 벌스)는 박 위의 뚜렷한 소리만 — 곡의 숨 쉬는 곳에서 노트도 쉬게
+  const barE = barEnergy(a);
+  const quietThr = quantile(barE, 0.6) * 0.3;
+  const quiet = (c: Cell) => (barE[Math.floor(c.beat / 4)] ?? Infinity) < quietThr;
+
   const notes: Chart['notes'] = [];
   const stickAt = new Map<number, number>(); // 칸 번호 → 스틱 노트 index (크래시 · 탐으로 바꾸려고)
   cells.forEach((c, i) => {
-    if (c.l >= kickThr && (level > 2 || c.s === 0)) notes.push({ lane: KICK, time: c.t });
-    if (stickScore(c) >= stickThr) {
+    if (c.l >= kickThr && (level > 2 || c.s === 0) && !(quiet(c) && c.s !== 0)) notes.push({ lane: KICK, time: c.t });
+    if (stickScore(c) >= stickThr && (!quiet(c) || (c.s === 0 && stickScore(c) >= stickThr * 1.3))) {
       stickAt.set(i, notes.length);
       const snare = level === 1 || isSnare(c);
       notes.push({ lane: snare ? SNARE : HIHAT, time: c.t });
@@ -532,4 +559,70 @@ function quantile(xs: number[], q: number): number {
 }
 function mean(xs: number[]): number {
   return xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : 0;
+}
+
+// ---------------------------------------------------------------------------
+// 💿 로컬 앨범 곡 연출: 미리 듣기 위치 · 구간(벌스 · 후렴 …) 추정
+// ---------------------------------------------------------------------------
+
+/** 마디(4박)마다 평균 소리 세기 */
+function barEnergy(a: Analysis): number[] {
+  const beats = a.beats;
+  if (beats.length < 8) return [];
+  const beatMs = (beats[beats.length - 1] - beats[0]) / (beats.length - 1);
+  const bars = Math.floor(beats.length / 4);
+  return Array.from({ length: bars }, (_, b) => {
+    const f0 = Math.max(0, frameOf(a, beats[b * 4]));
+    const f1 = Math.min(a.power.length, frameOf(a, beats[b * 4 + 3] + beatMs));
+    let s = 0;
+    for (let f = f0; f < f1; f++) s += a.power[f];
+    return s / Math.max(1, f1 - f0);
+  });
+}
+
+/**
+ * 미리 듣기 시작점: 8마디 평균 세기가 가장 큰 곳(대개 후렴)의 첫 박 (ms). 곡 앞쪽 20%는 피한다.
+ */
+export function hookOf(a: Analysis): number {
+  const e = barEnergy(a);
+  if (e.length < 12) return Math.min(30000, a.durationMs * 0.3);
+  let best = -1;
+  let at = 0;
+  for (let b = Math.floor(e.length * 0.2); b + 8 <= e.length; b++) {
+    const s = mean(e.slice(b, b + 8));
+    if (s > best * 1.03) {
+      best = s;
+      at = b;
+    }
+  }
+  return a.beats[at * 4];
+}
+
+export type SongPart = 'intro' | 'verse' | 'pre' | 'chorus' | 'break' | 'outro';
+/**
+ * 구간 추정 (무대 조명 · "CHORUS!" 표시용). 4마디씩 묶어 세기를 보고 이름을 붙인다.
+ * [설명] 진짜 곡 구조 분석은 아니다. 크게 터지는 곳 = 후렴, 그 직전에 올라가는 곳 = 빌드업, 드럼이 빠지는 곳 = 브레이크.
+ */
+export function partsOf(a: Analysis): { name: SongPart; time: number; energy: number }[] {
+  const e = barEnergy(a);
+  if (e.length < 8) return [];
+  const ph: number[] = [];
+  for (let b = 0; b < e.length; b += 4) ph.push(mean(e.slice(b, b + 4)));
+  const max = Math.max(...ph, 1e-9);
+  const E = ph.map((v) => v / max);
+  const hi = Math.max(0.72, quantile(E, 0.7));
+  const names: SongPart[] = E.map((v, i) => {
+    const started = E.slice(0, i).some((x) => x >= 0.5);
+    if (!started && v < 0.5) return 'intro';
+    if (v >= hi) return 'chorus';
+    if (v < 0.42) return E.slice(i + 1).some((x) => x >= hi) ? 'break' : 'outro';
+    if ((E[i + 1] ?? 0) >= hi && v < E[i + 1]) return 'pre';
+    return 'verse';
+  });
+  const out: { name: SongPart; time: number; energy: number }[] = [];
+  names.forEach((name, i) => {
+    if (out.length && out[out.length - 1].name === name) return;
+    out.push({ name, time: a.beats[i * 16], energy: Math.min(1, 0.25 + E[i] * 0.8) });
+  });
+  return out;
 }

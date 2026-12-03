@@ -41,7 +41,8 @@ import { RhythmGame, WINDOW_MS, POINTS, type Judgement } from './game';
 import { SONGS, POP_SONGS, MELON_DATE, buildChart, type Chart, type Song, type PopSong } from './charts';
 import { zoneOfAim } from '../kit/scene';
 import { createKitView } from '../kit/view';
-import { fitTaps, fitKnownTaps, templateChart, onsetChart, analyzeAudio, refindBeats, LEVEL_NAMES, type Analysis, type BeatGrid, type Level } from './music';
+import { fitTaps, fitKnownTaps, templateChart, onsetChart, analyzeAudio, refindBeats, hookOf, partsOf, LEVEL_NAMES, type Analysis, type BeatGrid, type Level } from './music';
+import * as local from './localdir';
 import { listFiles, saveFile, loadData, deleteFile, updateAnalysis, fileIdOf, titleOfFile, type FileTrack } from './library';
 import { YouTubeTrack, YT_STATE, parseVideoId } from './youtube';
 import { ORIGINALS, buildOriginal, originalLengthMs, levelDesc, SECTION_LABEL, type OriginalSong, type OriginalBuild } from './originals';
@@ -75,6 +76,7 @@ const BASE_PX_PER_MS = 0.4; // 음표 속도 1배일 때 1초에 400px 이동
 const SCHEDULE_AHEAD_MS = 200; // 이만큼 앞의 소리를 미리 예약
 const GUIDE_VELOCITY = 55; // 가이드 소리는 작게 (내가 친 소리와 구분)
 const INPUT_VELOCITY = 100;
+const SONG_GAIN = 0.8; // 내 음악 파일 · 로컬 앨범 노래 크기
 
 const JUDGE_STYLE: Record<Judgement, { text: string; hue: number }> = {
   perfect: { text: 'PERFECT', hue: 45 },
@@ -191,7 +193,7 @@ const bestKey = (p: Pick_) =>
         : p.track.pop
           ? `pop:${p.track.pop.id}:${settings.level}`
           : `${p.track.id}:${settings.level}`;
-const titleOf = (p: Pick_) => (p.kind === 'orig' ? p.orig.title : p.kind === 'song' ? p.song.title : p.kind === 'file' ? p.file.title : p.kind === 'pop' ? `${p.pop.title} — ${p.pop.artist}` : p.track.title);
+const titleOf = (p: Pick_) => (p.kind === 'orig' ? p.orig.title : p.kind === 'song' ? p.song.title : p.kind === 'file' ? (p.file.artist ? `${p.file.title} — ${p.file.artist}` : p.file.title) : p.kind === 'pop' ? `${p.pop.title} — ${p.pop.artist}` : p.track.title);
 
 // ---------------------------------------------------------------------------
 // 내 음악 파일 (이 브라우저에 저장 — library.ts)
@@ -205,6 +207,26 @@ let fileReady: { id: string; buffer: AudioBuffer; analysis: Analysis } | null = 
 let filePreparing: Promise<void> | null = null;
 let fileSource: AudioBufferSourceNode | null = null;
 let fileEndMs = 0;
+
+// 💿 로컬 앨범 (localdir.ts): 연결한 음악 폴더의 곡들. 분석 결과만 브라우저에 저장, 파일은 폴더에서 그때그때 읽음
+let localDir: local.DirHandle | null = null;
+/** 기억한 폴더가 있는데 이번 방문에 아직 읽기 허락을 안 받음 → "다시 열기" 버튼 */
+let localLocked = false;
+let localSongs: local.LocalSong[] = [];
+let localAna = new Map<string, local.LocalAnalysis>();
+const localFailed = new Set<string>();
+let localBusy = ''; // 백그라운드 분석 중인 곡 id
+let albumFilter = ''; // '' = 전체
+/** 노래 소리 경로: 소스 → 필터(놓치면 먹먹하게) → 크기 → 출력 */
+let songFx: { filter: BiquadFilterNode; gain: GainNode } | null = null;
+let previewSrc: { src: AudioBufferSourceNode; gain: GainNode } | null = null;
+let previewOn = (() => {
+  try {
+    return localStorage.getItem('airband.preview') !== '0';
+  } catch {
+    return true;
+  }
+})();
 
 // ---------------------------------------------------------------------------
 // 상태
@@ -445,18 +467,29 @@ function startGame(continueMs?: number): void {
 
   if (pick.kind === 'file') {
     // 내 음악 파일: 노래만 (카운트인 · 메트로놈 · 가이드 없음). 0.6초 뒤 오디오 엔진이 정확히 그 순간에 재생 시작
-    songStart = performance.now() + 600;
+    // [설명] 노래는 필터를 거쳐 나간다: 노트를 놓치면 잠깐 먹먹해졌다가(저역 통과 필터) 돌아온다 — 밴드에서 내 박자가 빠진 느낌
+    stopPreview();
+    songStart = performance.now() + 900;
     const src = audio.ctx.createBufferSource();
     src.buffer = fileReady!.buffer;
+    const filter = audio.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 20000;
+    filter.Q.value = 0.9;
     const gain = audio.ctx.createGain();
-    gain.gain.value = 0.8; // 내가 친 드럼 소리가 묻히지 않게 노래는 조금 작게
-    src.connect(gain).connect(audio.output);
+    gain.gain.value = SONG_GAIN; // 내가 친 드럼 소리가 묻히지 않게 노래는 조금 작게
+    src.connect(filter).connect(gain).connect(audio.output);
     src.start(Math.max(audio.ctx.currentTime, perfToAudioTime(songStart)));
     fileSource = src;
+    songFx = { filter, gain };
     fileEndMs = fileReady!.buffer.duration * 1000;
     media = 'file';
+    sections = partsOf(fileReady!.analysis);
+    sectionIdx = -1;
     setState('play');
     $('hud-title').textContent = titleOf(pick);
+    const f = pick.file;
+    showIntroCard(local.hueOfText(f.id), `${f.album ? `💿 ${f.album} · ` : ''}BPM ${Math.round(fileReady!.analysis.bpm)}`, f.title, f.artist ?? '');
     return;
   }
 
@@ -531,12 +564,67 @@ function startGame(continueMs?: number): void {
 // 무대 연출 (오리지널 곡): 시작 전 곡 소개 · 구간 표시 · 박자에 맞춰 번쩍이는 조명 · 콤보 FEVER
 // ---------------------------------------------------------------------------
 function showIntro(o: OriginalSong): void {
+  showIntroCard(o.style.hue, `${o.style.genre} · BPM ${o.bpm}`, `${o.emoji} ${o.title}`, '');
+}
+
+function showIntroCard(hue: number, top: string, title: string, artist: string): void {
   const el = $('intro');
-  el.style.setProperty('--h', String(o.style.hue));
-  el.innerHTML = `<span class="ig">${escapeHtml(o.style.genre)} · BPM ${o.bpm}</span><b>${o.emoji} ${escapeHtml(o.title)}</b><span class="il lv${settings.level}">${LV_BARS(settings.level)} ${LEVEL_NAMES[settings.level]}</span>`;
+  el.style.setProperty('--h', String(hue));
+  el.innerHTML = `<span class="ig">${escapeHtml(top)}</span><b>${escapeHtml(title)}</b>${artist ? `<span class="ia">${escapeHtml(artist)}</span>` : ''}<span class="il lv${settings.level}">${LV_BARS(settings.level)} ${LEVEL_NAMES[settings.level]}</span>`;
   el.className = '';
   void el.offsetWidth;
   el.className = 'go';
+}
+
+/** 노트를 놓치면 노래가 0.45초 동안 먹먹해지고 작아졌다가 돌아온다 */
+function muffleSong(): void {
+  if (!songFx || media !== 'file') return;
+  const t = audio.ctx.currentTime;
+  const { filter, gain } = songFx;
+  filter.frequency.cancelScheduledValues(t);
+  filter.frequency.setValueAtTime(650, t);
+  filter.frequency.exponentialRampToValueAtTime(20000, t + 0.45);
+  gain.gain.cancelScheduledValues(t);
+  gain.gain.setValueAtTime(SONG_GAIN * 0.6, t);
+  gain.gain.linearRampToValueAtTime(SONG_GAIN, t + 0.45);
+}
+
+// ---------------------------------------------------------------------------
+// 미리 듣기: 곡을 고르면 후렴(가장 센 8마디)부터 14초
+// ---------------------------------------------------------------------------
+function startPreview(buffer: AudioBuffer, a: Analysis): void {
+  stopPreview();
+  if (!previewOn || state !== 'menu' || audio.ctx.state !== 'running') return;
+  const src = audio.ctx.createBufferSource();
+  src.buffer = buffer;
+  const gain = audio.ctx.createGain();
+  const t = audio.ctx.currentTime + 0.05;
+  const from = Math.max(0, Math.min(buffer.duration - 15, hookOf(a) / 1000));
+  gain.gain.setValueAtTime(0, t);
+  gain.gain.linearRampToValueAtTime(0.7, t + 0.8);
+  gain.gain.setValueAtTime(0.7, t + 12.5);
+  gain.gain.linearRampToValueAtTime(0, t + 14);
+  src.connect(gain).connect(audio.output);
+  src.start(t, from, 14);
+  previewSrc = { src, gain };
+  src.onended = () => {
+    if (previewSrc?.src === src) previewSrc = null;
+  };
+}
+
+function stopPreview(): void {
+  if (!previewSrc) return;
+  const { src, gain } = previewSrc;
+  previewSrc = null;
+  const t = audio.ctx.currentTime;
+  gain.gain.cancelScheduledValues(t);
+  gain.gain.setValueAtTime(gain.gain.value, t);
+  gain.gain.linearRampToValueAtTime(0, t + 0.15);
+  try {
+    src.stop(t + 0.2);
+  } catch {
+    // 이미 멈춤
+  }
 }
 
 function showSection(i: number): void {
@@ -567,7 +655,7 @@ function updateStageFx(t: number): void {
   const fever = (game?.combo ?? 0) >= 30;
   fx.style.opacity = String(Math.min(1, 0.15 + energy * 0.85 * pulse + (fever ? 0.25 : 0)));
   fx.classList.toggle('fever', fever);
-  const hue = pick.kind === 'orig' ? pick.orig.style.hue : 260;
+  const hue = pick.kind === 'orig' ? pick.orig.style.hue : pick.kind === 'file' ? local.hueOfText(pick.file.id) : 260;
   fx.style.setProperty('--h', String(sections[sectionIdx]?.name === 'chorus' ? (hue + 40) % 360 : hue));
 }
 
@@ -616,6 +704,7 @@ function stopMedia(): void {
     fileSource.disconnect();
     fileSource = null;
   }
+  songFx = null;
   media = 'none';
 }
 
@@ -653,7 +742,10 @@ function setState(s: State): void {
   state = s;
   document.body.classList.toggle('playing', s === 'play');
   $('dock').hidden = s !== 'menu';
-  if (s !== 'menu') $('settings').hidden = true;
+  if (s !== 'menu') {
+    $('settings').hidden = true;
+    stopPreview();
+  }
   $('menu').hidden = s !== 'menu';
   $('result').hidden = s !== 'result';
   $('hud').hidden = s !== 'play';
@@ -1097,6 +1189,7 @@ function frame(now: number): void {
       playLog.miss(n.time, n.lane);
       popups.push({ lane: n.lane, judgement: 'miss', at: now, delta: 0 });
       showJudge('miss', 0);
+      muffleSong();
     }
 
     // 카운트다운 숫자
@@ -1174,6 +1267,7 @@ function card(it: Pick_): HTMLButtonElement {
   let genre = '';
   let hue = -1;
   let thumb = '';
+  let cover = ''; // 로컬 곡 표지 (data URL)
   if (it.kind === 'orig') {
     const o = it.orig;
     level = o.level;
@@ -1204,8 +1298,28 @@ function card(it: Pick_): HTMLButtonElement {
     level = settings.level;
     emoji = '🎧';
     title = f.title;
-    sub = `내 파일 · BPM ${Math.round(f.bpm)} · ${mmss(f.durationMs)}`;
-    desc = fileReady?.id === f.id ? '준비 완료 — 바로 시작' : '분석 저장됨 — 바로 시작';
+    if (f.local) {
+      const big = f.local.size > local.MAX_LOCAL_BYTES;
+      cover = local.coverArt(f.id, f.shape ?? null);
+      genre = f.album ?? '';
+      sub = [f.artist, f.bpm ? `BPM ${Math.round(f.bpm)}` : '', f.durationMs ? mmss(f.durationMs) : ''].filter(Boolean).join(' · ') || '로컬 파일';
+      desc = big
+        ? '🎞 너무 긴 파일(메들리) — 곡별 파일로 쳐 주세요'
+        : localFailed.has(f.id)
+          ? '⚠ 이 브라우저가 열 수 없는 파일'
+          : fileReady?.id === f.id
+            ? '🔊 준비 완료 — ▶ 시작'
+            : f.bpm
+              ? '분석 완료 — 고르면 바로 준비'
+              : localBusy === f.id
+                ? '🔎 박자 분석 중…'
+                : '처음 고를 때 박자 분석 (몇 초)';
+      if (big || localFailed.has(f.id)) el.classList.add('off');
+      need = f.bpm ? '' : '분석 전';
+    } else {
+      sub = `내 파일 · BPM ${Math.round(f.bpm)} · ${mmss(f.durationMs)}`;
+      desc = fileReady?.id === f.id ? '준비 완료 — 바로 시작' : '분석 저장됨 — 바로 시작';
+    }
   } else {
     const t = it.track;
     level = settings.level;
@@ -1215,13 +1329,14 @@ function card(it: Pick_): HTMLButtonElement {
     desc = t.grid ? '박자 저장됨 — 바로 시작' : '처음 한 번 박자 8번 탭';
   }
   const b = best[bestKey(it)];
+  if (cover) hue = local.hueOfText(it.kind === 'file' ? it.file.id : title);
   el.style.setProperty('--h', String(hue >= 0 ? hue : LV_HUE[level] + (title.length * 7) % 40));
   if (it.kind === 'track' && !it.track.pop) thumb = it.track.videoId;
   const lvTag = it.kind === 'orig' || it.kind === 'song' || it.kind === 'pop' ? `<span class="lv lv${level}">${it.kind === 'orig' ? '추천 ' : ''}${LEVEL_NAMES[level]}</span>` : '';
   el.innerHTML = `
-    <div class="cover${thumb ? ' thumb' : ''}"${thumb ? ` style="background-image:url(https://i.ytimg.com/vi/${thumb}/mqdefault.jpg)"` : ''}>${thumb ? '' : emoji}${lvTag}${genre ? `<span class="genre">${escapeHtml(genre)}</span>` : ''}${b ? `<span class="rank">${b.rank}</span>` : ''}${need ? `<span class="need">${need}</span>` : ''}</div>
+    <div class="cover${thumb || cover ? ' thumb' : ''}"${thumb ? ` style="background-image:url(https://i.ytimg.com/vi/${thumb}/mqdefault.jpg)"` : cover ? ` style="background-image:url(${cover})"` : ''}>${thumb || cover ? '' : emoji}${lvTag}${genre ? `<span class="genre">${escapeHtml(genre)}</span>` : ''}${b ? `<span class="rank">${b.rank}</span>` : ''}${need ? `<span class="need">${need}</span>` : ''}</div>
     <div class="body"><span class="t">${escapeHtml(title)}</span><span class="a">${escapeHtml(sub)}</span>${desc ? `<span class="d">${escapeHtml(desc)}</span>` : ''}</div>`;
-  if (it.kind === 'file') {
+  if (it.kind === 'file' && !it.file.local) {
     const del = document.createElement('span');
     del.className = 'del';
     del.textContent = '✕';
@@ -1250,15 +1365,57 @@ function card(it: Pick_): HTMLButtonElement {
     });
     el.append(del);
   }
-  el.addEventListener('click', () => selectPick(it.kind === 'pop' ? { kind: 'track', track: popTrack(it.pop) } : it));
-  el.addEventListener('dblclick', startSong);
+  el.addEventListener('click', () => {
+    if (el.classList.contains('off')) {
+      $('track-msg').textContent = it.kind === 'file' && it.file.local && it.file.local.size > local.MAX_LOCAL_BYTES ? '🎞 한 시간짜리 메들리 같은 큰 파일은 메모리가 모자라서 건너뜁니다 — 곡별 파일로 받아 주세요' : '⚠ 이 브라우저가 열 수 없는 파일이에요 (MP3 · M4A · WAV 권장)';
+      return;
+    }
+    selectPick(it.kind === 'pop' ? { kind: 'track', track: popTrack(it.pop) } : it);
+  });
+  el.addEventListener('dblclick', () => !el.classList.contains('off') && startSong());
   return el;
+}
+
+/** 로컬 앨범 곡 (분석 결과가 있으면 BPM · 길이 · 표지 모양 포함) + 예전에 추가해 저장한 파일 */
+function allFileTracks(): FileTrack[] {
+  const locals: FileTrack[] = localSongs.map((s) => {
+    const a = localAna.get(s.id);
+    return { id: s.id, title: s.title, artist: s.artist, album: s.album, size: s.size, durationMs: a?.durationMs ?? 0, bpm: a?.bpm ?? 0, addedAt: 0, local: s, shape: a?.shape };
+  });
+  return [...locals, ...fileTracks.map((f) => ({ ...f, album: '추가한 파일' }))];
+}
+function albumTracks(): FileTrack[] {
+  const all = allFileTracks();
+  return albumFilter ? all.filter((f) => f.album === albumFilter) : all;
+}
+
+/** 앨범(하위 폴더) 고르기 칩 */
+function renderAlbumChips(box: HTMLElement): void {
+  const all = allFileTracks();
+  const albums = [...new Set(all.map((f) => f.album ?? ''))];
+  if (albums.length < 2) {
+    albumFilter = '';
+    return;
+  }
+  if (albumFilter && !albums.includes(albumFilter)) albumFilter = '';
+  for (const al of ['', ...albums]) {
+    const b = document.createElement('button');
+    const n = al ? all.filter((f) => f.album === al).length : all.length;
+    b.textContent = `${al ? `💿 ${al}` : '전체'} ${n}`;
+    b.setAttribute('aria-pressed', String(albumFilter === al));
+    b.addEventListener('click', () => {
+      albumFilter = al;
+      renderSongs();
+    });
+    box.append(b);
+  }
 }
 
 function renderSongs(): void {
   for (const b of document.querySelectorAll<HTMLButtonElement>('#tabs button')) b.setAttribute('aria-selected', String(b.dataset.tab === tab));
   const filters = $('filters');
   filters.replaceChildren();
+  if (tab === 'files') renderAlbumChips(filters);
   for (const lv of [0, 1, 2, 3, 4] as (0 | Level)[]) {
     if (tab === 'files') break;
     const f = document.createElement('button');
@@ -1306,7 +1463,7 @@ function renderSongs(): void {
       : tab === 'practice'
         ? SONGS.filter((s) => !levelFilter || s.level === levelFilter).map((s) => ({ kind: 'song' as const, song: s }))
         : tab === 'files'
-          ? fileTracks.map((f) => ({ kind: 'file' as const, file: f }))
+          ? albumTracks().map((f) => ({ kind: 'file' as const, file: f }))
           : [
               ...tracks.filter((t) => !t.pop && !levelFilter).map((t) => ({ kind: 'track' as const, track: t })),
               ...ytSongs(ytView)
@@ -1319,13 +1476,17 @@ function renderSongs(): void {
     e.className = 'empty';
     e.textContent =
       tab === 'files'
-          ? '아직 없어요 — 아래 "음악 파일 추가"를 누르거나 MP3 파일을 이 화면에 끌어다 놓으세요'
+          ? localLocked
+            ? '🔓 아래 "폴더 다시 열기"를 누르면 지난번에 연결한 음악 폴더의 곡이 나와요'
+            : '아직 없어요 — 아래 "📂 음악 폴더 연결"로 MP3가 든 폴더를 고르세요 (하위 폴더 = 앨범). 파일을 이 화면에 끌어다 놓아도 됩니다'
           : '이 난이도의 곡이 없어요';
     list.append(e);
   }
   $('mytrack').hidden = tab !== 'yt';
   $('yt-note').hidden = tab !== 'yt';
   $('myfiles').hidden = tab !== 'files';
+  if (tab !== 'files') stopPreview();
+  renderLocalBar();
   renderDock();
 }
 
@@ -1363,12 +1524,20 @@ function selectPick(p: Pick_): void {
   pick = p;
   if (p.kind === 'song') song = p.song;
   if (p.kind === 'orig') origCache = null;
-  if (p.kind === 'file' && fileReady?.id !== p.file.id) {
+  if (p.kind === 'file') {
     const f = p.file;
-    void prepareFile(f).then(() => {
-      if (pick.kind === 'file' && pick.file.id === f.id) renderSongs();
-    });
-  }
+    if (fileReady?.id === f.id) {
+      if (state === 'menu' && tab === 'files') startPreview(fileReady.buffer, fileReady.analysis);
+    } else {
+      stopPreview();
+      void prepareFile(f).then(() => {
+        if (pick.kind === 'file' && pick.file.id === f.id && fileReady?.id === f.id) {
+          renderSongs();
+          if (state === 'menu') startPreview(fileReady.buffer, fileReady.analysis);
+        }
+      });
+    }
+  } else stopPreview();
   const t = p.kind === 'track' ? p.track : null;
   $('yt-box').hidden = !t;
   if (t && yt.videoId !== t.videoId) {
@@ -1525,6 +1694,32 @@ async function refreshFiles(): Promise<void> {
 function prepareFile(f: FileTrack): Promise<void> {
   if (fileReady?.id === f.id) return Promise.resolve();
   const job = (async () => {
+    if (f.local) {
+      // 💿 로컬 앨범: 폴더에서 파일을 읽고, 분석 결과가 없으면 지금 분석해서 저장
+      if (f.local.size > local.MAX_LOCAL_BYTES) throw new Error('🎞 너무 긴 파일(메들리)이라 건너뜁니다 — 곡별 파일로 쳐 주세요');
+      $('track-msg').textContent = `🎧 ${f.title} 불러오는 중…`;
+      let buffer: AudioBuffer;
+      try {
+        buffer = await audio.ctx.decodeAudioData(await (await f.local.file()).arrayBuffer());
+      } catch (err) {
+        localFailed.add(f.id);
+        throw new Error(
+          (err as DOMException)?.name === 'NotFoundError' || (err as DOMException)?.name === 'NotAllowedError'
+            ? '폴더에서 파일을 못 읽었어요 — 파일이 옮겨졌으면 📂 폴더를 다시 연결해 주세요'
+            : '이 브라우저가 열 수 없는 파일이에요',
+        );
+      }
+      if (!(pick.kind === 'file' && pick.file.id === f.id)) return; // 그새 다른 곡을 고름
+      let ana = localAna.get(f.id);
+      if (!ana) {
+        $('track-msg').textContent = `🔎 ${f.title} 박자 분석 중… (처음 한 번만, 몇 초)`;
+        await new Promise((r) => setTimeout(r, 30));
+        ana = await analyzeLocal(f.id, buffer);
+      }
+      fileReady = { id: f.id, buffer, analysis: ana.analysis };
+      $('track-msg').textContent = `🎧 ${titleOf({ kind: 'file', file: f })} — BPM ${ana.bpm.toFixed(1)}. ▶ 시작(Enter)을 누르면 바로 노래가 나옵니다`;
+      return;
+    }
     const data = await loadData(f.id);
     if (!data) throw new Error('저장된 파일을 찾지 못했습니다 — 지우고 다시 추가해 주세요');
     const buffer = await audio.ctx.decodeAudioData(await data.blob.arrayBuffer());
@@ -1589,8 +1784,168 @@ async function refindFileBpm(factor: number): Promise<void> {
   if (fileReady?.id !== f.id) return;
   refindBeats(fileReady.analysis, factor);
   f.bpm = fileReady.analysis.bpm;
-  await updateAnalysis(f, fileReady.analysis);
+  if (f.local) {
+    const old = localAna.get(f.id);
+    if (old) {
+      old.analysis = fileReady.analysis;
+      old.bpm = f.bpm;
+      await local.saveAnalysis(old);
+    }
+  } else await updateAnalysis(f, fileReady.analysis);
   selectPick({ kind: 'file', file: f });
+}
+
+// ---------------------------------------------------------------------------
+// 💿 로컬 앨범: 폴더 연결 · 다시 열기 · 백그라운드 분석
+// ---------------------------------------------------------------------------
+async function analyzeLocal(id: string, buffer: AudioBuffer): Promise<local.LocalAnalysis> {
+  const analysis = await analyzeAudio(buffer);
+  const ana: local.LocalAnalysis = { id, analysis, bpm: analysis.bpm, durationMs: buffer.duration * 1000, shape: local.shapeOf(analysis) };
+  localAna.set(id, ana);
+  await local.saveAnalysis(ana);
+  return ana;
+}
+
+/** 폴더 곡 목록 읽기 → 화면 · 백그라운드 분석 시작 */
+async function loadLocalDir(dir: local.DirHandle): Promise<void> {
+  localDir = dir;
+  localLocked = false;
+  $('local-status').textContent = `📂 ${dir.name} 읽는 중…`;
+  try {
+    localSongs = await local.scanDir(dir);
+  } catch (err) {
+    console.warn('폴더 읽기 실패', err);
+    localSongs = [];
+    $('local-status').textContent = '⚠ 폴더를 읽지 못했어요 — 다시 연결해 주세요';
+    return;
+  }
+  afterLocalScan(dir.name);
+}
+
+function afterLocalScan(name: string): void {
+  tab = 'files';
+  albumFilter = '';
+  if (!localSongs.length) $('track-msg').textContent = `⚠ ${name} 폴더에 음악 파일(MP3 · M4A · WAV …)이 없어요`;
+  renderSongs();
+  void analyzeQueue();
+}
+
+async function connectFolder(): Promise<void> {
+  void audio.resume();
+  if (!local.canPickDir()) {
+    $<HTMLInputElement>('dir-input').click(); // 파이어폭스 · 사파리: 이번 방문 동안만
+    return;
+  }
+  try {
+    const dir = await local.pickDir();
+    if (dir) await loadLocalDir(dir);
+  } catch (err) {
+    $('track-msg').textContent = `⚠ 폴더를 열 수 없어요: ${err instanceof Error ? err.message : err}`;
+  }
+}
+
+async function reopenFolder(): Promise<void> {
+  void audio.resume();
+  if (!localDir) return connectFolder();
+  const p = await local.dirPermission(localDir, true);
+  if (p === 'granted') await loadLocalDir(localDir);
+  else $('track-msg').textContent = '폴더를 읽으려면 허용을 눌러 주세요 (또는 📂 폴더 다시 고르기)';
+}
+
+/**
+ * 백그라운드 분석: 메뉴 화면에 있는 동안 아직 분석 안 한 곡을 하나씩 (BPM · 길이 · 표지 모양이 채워짐).
+ * [설명] 분석용 디코딩은 표본율 22050Hz 오프라인 엔진으로 해서 메모리를 절반으로. 게임 중에는 쉰다.
+ */
+let queueRunning = false;
+async function analyzeQueue(): Promise<void> {
+  if (queueRunning) return;
+  queueRunning = true;
+  try {
+    for (;;) {
+      const next = localSongs.find((s) => !localAna.has(s.id) && !localFailed.has(s.id) && s.size <= local.MAX_LOCAL_BYTES);
+      if (!next) break;
+      if (state !== 'menu') {
+        await new Promise((r) => setTimeout(r, 2000));
+        continue;
+      }
+      localBusy = next.id;
+      renderLocalBar();
+      try {
+        const bytes = await (await next.file()).arrayBuffer();
+        const off = new OfflineAudioContext(2, 1, 22050);
+        const buffer = await off.decodeAudioData(bytes);
+        if (!localAna.has(next.id)) await analyzeLocal(next.id, buffer);
+      } catch (err) {
+        console.warn('분석 실패', next.title, err);
+        localFailed.add(next.id);
+      }
+      localBusy = '';
+      if (state === 'menu' && tab === 'files') renderSongs();
+      await new Promise((r) => setTimeout(r, 60));
+    }
+  } finally {
+    queueRunning = false;
+    localBusy = '';
+    renderLocalBar();
+  }
+}
+
+/** 로컬 앨범 막대: 폴더 이름 · 분석 진행 · 다시 열기 버튼 */
+function renderLocalBar(): void {
+  const st = $('local-status');
+  const n = localSongs.length;
+  const done = localSongs.filter((s) => localAna.has(s.id)).length;
+  const skip = localSongs.filter((s) => s.size > local.MAX_LOCAL_BYTES || localFailed.has(s.id)).length;
+  $('dir-reopen').hidden = !localLocked;
+  if (localLocked && localDir) $('dir-reopen').textContent = `🔓 ${localDir.name} 다시 열기`;
+  $('dir-pick').textContent = n || localLocked ? '📂 다른 폴더' : '📂 음악 폴더 연결';
+  $('dir-pick').classList.toggle('primary', !n && !localLocked);
+  $('preview-toggle').textContent = previewOn ? '🔊 미리 듣기 켬' : '🔇 미리 듣기 끔';
+  const busy = localSongs.find((s) => s.id === localBusy);
+  st.textContent = !n
+    ? ''
+    : `📂 ${localDir?.name ?? '고른 폴더'} · ${n}곡` + (done + skip < n ? ` · 🔎 박자 분석 ${done}/${n - skip}${busy ? ` — ${busy.title}` : ''}` : ` · ✅ 분석 완료`);
+}
+
+function setupLocal(): void {
+  $('dir-pick').addEventListener('click', () => void connectFolder());
+  $('dir-reopen').addEventListener('click', () => void reopenFolder());
+  $('preview-toggle').addEventListener('click', () => {
+    previewOn = !previewOn;
+    try {
+      localStorage.setItem('airband.preview', previewOn ? '1' : '0');
+    } catch {
+      // 저장 불가
+    }
+    if (!previewOn) stopPreview();
+    else if (pick.kind === 'file' && fileReady?.id === pick.file.id) startPreview(fileReady.buffer, fileReady.analysis);
+    renderLocalBar();
+  });
+  const dirInput = $<HTMLInputElement>('dir-input');
+  dirInput.addEventListener('change', () => {
+    if (!dirInput.files?.length) return;
+    localDir = null;
+    localLocked = false;
+    localSongs = local.scanFileList(dirInput.files);
+    const first = (dirInput.files[0] as File & { webkitRelativePath?: string }).webkitRelativePath?.split('/')[0] ?? '폴더';
+    dirInput.value = '';
+    afterLocalScan(first);
+  });
+  // 지난번 폴더 · 분석 결과 불러오기
+  void (async () => {
+    localAna = await local.loadAllAnalysis();
+    const dir = local.canPickDir() ? await local.savedDir() : null;
+    if (!dir) return renderLocalBar();
+    localDir = dir;
+    if ((await local.dirPermission(dir, false)) === 'granted') await loadLocalDir(dir);
+    else {
+      localLocked = true;
+      if (state === 'menu') {
+        tab = 'files';
+        renderSongs();
+      }
+    }
+  })();
 }
 
 function setupFiles(): void {
@@ -1855,6 +2210,7 @@ async function init(): Promise<void> {
   renderStickLine();
   setupTracks();
   setupFiles();
+  setupLocal();
   // 처음엔 인기곡 탭 · We Will Rock You. 저장된 내 음악 파일이 있으면 그 탭 · 가장 최근 곡
   // 처음엔 오리지널 탭 · 첫 곡 (광고 · 버퍼링 없이 바로 치는 순수 드럼 게임)
   selectPick({ kind: 'orig', orig: ORIGINALS[0] });

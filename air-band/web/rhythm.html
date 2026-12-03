@@ -131,6 +131,8 @@
         color: #fff;
         letter-spacing: 0.02em;
       }
+      .card.off { opacity: 0.45; }
+      #intro .ia { font-size: 16px; font-weight: 700; color: hsl(var(--h) 60% 85%); }
       .cover .rank { position: absolute; right: 10px; top: 8px; font-size: 22px; font-weight: 900; color: #fff; text-shadow: 0 2px 8px rgb(0 0 0 / 0.6); }
       .cover .need { position: absolute; right: 10px; bottom: 8px; font-size: 11px; padding: 3px 8px; border-radius: 999px; background: rgb(0 0 0 / 0.5); color: #fff; }
       .card .body { padding: 10px 12px 12px; display: grid; gap: 2px; }
@@ -144,7 +146,7 @@
       /* 내 노래 */
       .mytrack { display: grid; gap: 10px; margin-top: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 14px; }
       .mytrack[hidden], .mytrack [hidden] { display: none !important; }
-      #menu.dropping::after { content: '🎵 여기에 놓으면 내 음악 파일에 추가'; position: absolute; inset: 12px; display: grid; place-items: center; border: 3px dashed #60a5fa; border-radius: 20px; background: rgb(10 20 40 / 0.82); color: #dbeafe; font-size: 22px; font-weight: 800; z-index: 20; pointer-events: none; }
+      #menu.dropping::after { content: '🎵 여기에 놓으면 로컬 앨범에 추가'; position: absolute; inset: 12px; display: grid; place-items: center; border: 3px dashed #60a5fa; border-radius: 20px; background: rgb(10 20 40 / 0.82); color: #dbeafe; font-size: 22px; font-weight: 800; z-index: 20; pointer-events: none; }
       .yt-add input { flex: 1; min-width: 0; padding: 12px 14px; font-size: 15px; border-radius: 12px; }
       .mytrack .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
       .mytrack small { color: var(--dim); font-size: 12px; }
@@ -331,7 +333,7 @@
       #stage-fx.fever::after { content: 'FEVER'; position: absolute; right: 18px; bottom: 16px; font-weight: 900; font-style: italic; font-size: 22px; letter-spacing: 0.1em; color: #ffd23f; text-shadow: 0 0 16px rgb(255 190 40 / 0.9); }
       /* 곡 소개 (카운트다운 동안) */
       #intro { --h: 260; position: absolute; left: 50%; top: 30%; transform: translate(-50%, -50%); z-index: 6; pointer-events: none; display: grid; justify-items: center; gap: 6px; text-align: center; opacity: 0; }
-      #intro b { font-size: clamp(30px, 6vw, 60px); font-weight: 900; letter-spacing: -0.02em; text-shadow: 0 0 30px hsl(var(--h) 95% 60%); }
+      #intro b { color: #fff; font-size: clamp(30px, 6vw, 60px); font-weight: 900; letter-spacing: -0.02em; text-shadow: 0 0 30px hsl(var(--h) 95% 60%); }
       #intro .ig { font-size: 14px; color: hsl(var(--h) 90% 78%); font-weight: 700; letter-spacing: 0.05em; }
       #intro .il { font-size: 15px; font-weight: 800; color: var(--lv); }
       #intro.go { animation: intro 2.6s ease-out forwards; }
@@ -392,7 +394,7 @@
           </div>
           <div class="tabs" role="tablist" id="tabs">
             <button role="tab" data-tab="orig" aria-selected="true">🥁 Air Band 오리지널</button>
-            <button role="tab" data-tab="files" aria-selected="false">📁 내 음악 파일</button>
+            <button role="tab" data-tab="files" aria-selected="false">💿 로컬 앨범</button>
             <button role="tab" data-tab="yt" aria-selected="false">🎬 유튜브</button>
             <button role="tab" data-tab="practice" aria-selected="false">🎯 기본기 (메트로놈)</button>
           </div>
@@ -403,16 +405,20 @@
           <!-- 내 음악 파일 (main.ts setupFiles · library.ts) -->
           <div class="mytrack" id="myfiles" hidden>
             <div class="row">
-              <button id="file-add" class="primary">🎵 음악 파일 추가</button>
+              <button id="dir-reopen" class="primary" hidden>🔓 폴더 다시 열기</button>
+              <button id="dir-pick" class="primary">📂 음악 폴더 연결</button>
+              <input type="file" id="dir-input" webkitdirectory multiple hidden />
+              <button id="file-add">🎵 파일 하나씩 추가</button>
               <input type="file" id="file-input" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.opus,.flac" multiple hidden />
-              <small>MP3 · M4A · WAV · OGG · FLAC, 여러 개 한 번에 · 이 화면에 <b>끌어다 놓아도</b> 됩니다</small>
+              <button id="preview-toggle">🔊 미리 듣기 켬</button>
             </div>
+            <div class="row"><small id="local-status"></small></div>
             <div class="row" id="file-tools" hidden>
               <small>노트가 노래보다 너무 촘촘하거나 듬성하면 →</small>
               <button id="bpm-half">BPM ÷2</button>
               <button id="bpm-x2">BPM ×2</button>
             </div>
-            <small>처음 한 번만 박자를 분석(몇 초)하고, 파일과 분석 결과를 <b>이 브라우저에만</b> 저장합니다(서버에 올리지 않음). 다음부터는 고르고 ▶ 시작하면 바로 노래가 나와요. 노트는 노래에서 실제로 드럼이 들리는 곳에 생깁니다.</small>
+            <small>MP3가 든 <b>폴더</b>를 한 번 고르면 하위 폴더가 앨범이 되고, 곡마다 박자를 미리 분석해 둡니다. 파일은 <b>서버에 올리지 않고</b> 폴더에서 바로 읽어요(분석 결과만 이 브라우저에 저장). 크롬 · 엣지는 다음 방문 때 "다시 열기" 한 번이면 됩니다. 노트는 노래에서 실제로 드럼이 들리는 곳에 생기고, 놓치면 노래가 먹먹해져요.</small>
           </div>
 
           <!-- 내 노래 (main.ts setupTracks) -->
