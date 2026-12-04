@@ -45,6 +45,12 @@ export class DrumAudio {
     this.master = this.ctx.createGain();
     this.master.gain.value = 0.9;
     this.master.connect(this.ctx.destination);
+    // 스틱이 자동으로 다시 붙으면 버튼을 안 눌러서 소리가 잠겨 있다 → 화면을 처음 누르거나 키를 칠 때 깨운다
+    const wake = () => {
+      if (this.ctx.state !== 'running') void this.ctx.resume().catch(() => {});
+      if (this.ctx.state === 'running') for (const t of ['pointerdown', 'keydown', 'touchend'] as const) window.removeEventListener(t, wake, true);
+    };
+    for (const t of ['pointerdown', 'keydown', 'touchend'] as const) window.addEventListener(t, wake, true);
   }
 
   /** 모든 샘플을 미리 디코딩. 파일이 없으면 합성 소리로 대체 */
@@ -62,6 +68,11 @@ export class DrumAudio {
         }
       }),
     );
+  }
+
+  /** 드럼 소리와 같은 출구(master 볼륨 → 스피커 · 영상 녹화). 리듬 게임의 내 음악 파일 재생용 */
+  get output(): AudioNode {
+    return this.master;
   }
 
   /** 드럼 소리를 스피커 말고 다른 곳(예: 영상 녹화용 MediaStreamAudioDestinationNode)으로도 보낸다 */

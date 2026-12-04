@@ -219,6 +219,13 @@ class StickOrientation {
     elevRef_ = elevAbs_;
   }
 
+  // 기준을 조금 옮긴다 (웹이 연주 기록으로 잰 방향 오차를 고칠 때, 명령 < > ^ _).
+  //   dh만큼 headingDeg()가 커지고(+ = 왼쪽으로), de만큼 elevationDeg()가 커진다.
+  void nudge(float dh, float de) {
+    headingRef_ = wrap180(headingRef_ - dh);
+    elevRef_ -= de;
+  }
+
   // 기준 대비 좌우 각도. + = 왼쪽, - = 오른쪽 (위에서 볼 때 반시계가 +)
   float headingDeg() const { return wrap180(headingAbs_ - headingRef_); }
   // 기준 대비 위아래 각도. + = 위

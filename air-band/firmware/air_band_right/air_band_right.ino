@@ -48,6 +48,7 @@
 #include <bluefruit.h>
 #include <Wire.h>
 #include "orientation.h"
+#include "axislearn.h"
 #include "ictus.h"
 #include <InternalFileSystem.h>
 
@@ -200,9 +201,11 @@ static const Vec3  STICK_AXIS     = { 1.0f, 0.0f, 0.0f };
 //   아래는 명령이 오기 전(부팅 직후) 기본값 = 보통.
 static const float ZONE_LEFT_DEG  = 40.0f;  // 하이햇 경계. 스네어인데 하이햇이 나오면 ↑
 static const float ZONE_RIGHT_DEG = 40.0f;  // 탐 경계. 스네어인데 탐이 나오면 ↑
-static const float ZONE_UP_DEG    = 35.0f;  // 크래시 경계. 내려칠 때 크래시가 나오면 ↑
+static const float ZONE_UP_DEG    = 25.0f;  // 크래시 경계. 내려칠 때 크래시가 나오면 ↑ (2026-12-04 35 → 25: 너무 높이 들어야 했음)
 // 드럼 간격 단계: [좌우°, 위°]
-static const float ZONE_PRESETS[3][2] = { { 25.0f, 25.0f }, { 40.0f, 35.0f }, { 55.0f, 45.0f } };
+static const float ZONE_PRESETS[3][2] = { { 25.0f, 25.0f }, { 40.0f, 25.0f }, { 55.0f, 25.0f } };
+// 크래시 높이 3단계 (명령 7 · 8 · 9) — 드럼 간격과 따로. 웹 motion.ts CRASH_PRESETS와 같은 값
+static const float CRASH_PRESETS[3] = { 18.0f, 25.0f, 35.0f };
 
 // 방향 추정 필터 (orientation.h)
 static const float ORIENT_KP      = 1.0f;   // 중력으로 기울기를 바로잡는 세기
@@ -227,13 +230,19 @@ static const uint8_t  MOTION_STREAM_HZ   = 25;
 //   여기서는 Nordic UART Service(NUS)라는, 시리얼 통신처럼 바이트를 주고받는 흔한 서비스를 쓴다.
 //
 // [설명] 큐(queue) = 태스크끼리 데이터를 넘기는 우체통. 8칸짜리라 전송이 밀려도 8개까지는 쌓인다.
-static const char*   BLE_DEVICE_NAME = "AirBand-R";
+// [설명] 한 펌웨어로 양손: 명령 L / R로 손을 정하면 플래시(HAND_FILE)에 저장하고 다시 켠다.
+//   오른손 = 이름 AirBand-R · hand 바이트 0, 왼손 = AirBand-L · 1. 저장된 값이 없으면 오른손.
+static const char*   BLE_NAME_RIGHT  = "AirBand-R";
+static const char*   BLE_NAME_LEFT   = "AirBand-L";
 static const uint8_t HAND_RIGHT      = 0;
+static const uint8_t HAND_LEFT       = 1;
 static const uint8_t MODE_DRUM       = 0;
 static const uint8_t MODE_CONDUCT    = 1;     // 지휘: 패킷 class 0 = 박, velocity = 박 크기, 시각 = 바닥점
 static const uint8_t HIT_QUEUE_LEN   = 8;     // 전송 대기 큐 길이 (가득 차면 가장 새 이벤트를 버림)
 static const uint8_t PKT_MOTION      = 0x80;  // 모션 패킷 표시 (타격 패킷의 0번 바이트 hand는 0/1)
 static const uint8_t PKT_AXIS        = 0x81;  // 축 맞추기 결과 [1] 1=성공 0=실패 [2..7] 축 x,y,z ×10000 (int16)
+static const uint8_t PKT_LEARN       = 0x83;  // 휘둘러서 축 찾기 진행 (명령 w) [1] 모은 타격 수 [2] 필요한 수 [3] 상태 0=진행 1=성공 2=실패 [4] 실패 이유
+static const uint8_t PKT_INFO        = 0x82;  // 기기 정보 (명령 i · L · R의 답) [1] hand 0/1 [2] 정보 형식 버전 1 [3] mode
 
 // ============================================================================
 // 자료형
@@ -272,7 +281,7 @@ struct SampleBuffer {
 
 // BLE로 보내는 8바이트 타격 이벤트
 // [설명] 패킷 구조 (브라우저의 web/src/ble.ts parsePackets()와 반드시 같아야 한다)
-//   [0] hand     : 0 = 오른손
+//   [0] hand     : 0 = 오른손, 1 = 왼손 (명령 L / R로 저장)
 //   [1] mode     : 0 = 드럼
 //   [2] class    : 0 스네어, 1 킥, 2 하이햇, 3 탐, 4 크래시
 //   [3] velocity : 1~127 (세기)
@@ -319,6 +328,13 @@ static airband::GyroBias         g_gyroBias;
 static airband::ZoneConfig ZONES = { ZONE_LEFT_DEG, ZONE_RIGHT_DEG, ZONE_UP_DEG };   // 명령 1/2/3으로 바뀜
 static Vec3         g_stickAxis = STICK_AXIS; // 지금 쓰는 스틱 끝 축 (플래시에 저장된 값이 있으면 그것)
 static const char*  AXIS_FILE = "/airband_axis.bin";
+static const char*  HAND_FILE = "/airband_hand.bin";
+static bool         g_axisSaved = false;
+static airband::AxisLearner g_learn;          // 명령 w: 드럼 치듯 휘둘러서 축 찾기 (axislearn.h)
+static uint32_t     g_learnUntilMs = 0;       // 이 시각까지 못 끝내면 실패
+static uint32_t     g_axisArmUntilMs = 0;     // 명령 a: 이 시각까지 가만히 있는 순간을 기다림 (0 = 안 기다림)     // 플래시에 축 맞추기 값이 있는지 (웹이 축 맞추기 단계를 건너뛸지 판단)
+static uint8_t      g_hand = HAND_RIGHT;      // 플래시에 저장된 손 (setup에서 읽음)
+static uint32_t     g_rebootAtMs = 0;         // 0이 아니면 이 시각에 다시 켬 (손 바꾼 뒤 BLE 이름 적용)
 static bool         g_orientReady = false;   // 부팅 보정을 마치고 방향 추정을 시작했는지
 static bool         g_calSteady = false;     // 부팅 보정이 가만히 있는 상태에서 끝났는지 ('?' 상태에 표시)
 static float        g_calSpread = 0.0f;      // 마지막 보정 시도에서 가장 크게 흔들린 축의 (최대-최소) °/s
@@ -597,7 +613,7 @@ static uint8_t magnitudeToVelocity(float peakG) {
 // [설명] (uint8_t)(ts >> 8) 은 32비트 정수에서 두 번째 바이트만 떼어내는 비트 연산이다.
 //   예) ts = 0x0001E240 (123456) → bytes[4..7] = 40 E2 01 00
 static void buildPacket(HitPacket& p, uint8_t cls, uint8_t vel, uint32_t ts, uint8_t mode = MODE_DRUM) {
-  p.bytes[0] = HAND_RIGHT;
+  p.bytes[0] = g_hand;
   p.bytes[1] = mode;
   p.bytes[2] = cls;
   p.bytes[3] = vel;
@@ -657,7 +673,7 @@ static void bleBegin() {
   Bluefruit.configPrphBandwidth(BANDWIDTH_MAX);
   Bluefruit.begin();
   Bluefruit.setTxPower(4);
-  Bluefruit.setName(BLE_DEVICE_NAME);
+  Bluefruit.setName(bleName());
   Bluefruit.Periph.setConnInterval(6, 12);   // 단위 1.25ms → 7.5~15ms
   Bluefruit.Periph.setConnectCallback(onConnect);
   Bluefruit.Periph.setDisconnectCallback(onDisconnect);
@@ -722,10 +738,59 @@ static void loadStickAxis() {
   float n = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
   if (!ok || fabsf(n - 1.0f) > 0.05f) return;
   g_stickAxis = v;
+  g_axisSaved = true;
   if (!DEBUG_RAW) {
     Serial.print(F("[AXIS] 저장된 스틱 축 사용 ("));
     Serial.print(v.x, 2); Serial.print(','); Serial.print(v.y, 2); Serial.print(','); Serial.print(v.z, 2);
     Serial.println(')');
+  }
+}
+
+static const char* bleName() { return g_hand == HAND_LEFT ? BLE_NAME_LEFT : BLE_NAME_RIGHT; }
+
+// 저장된 손 읽기 (setup에서 BLE 시작 전에). 없거나 이상하면 오른손.
+static void loadHand() {
+  InternalFS.begin();
+  Adafruit_LittleFS_Namespace::File f = InternalFS.open(HAND_FILE, Adafruit_LittleFS_Namespace::FILE_O_READ);
+  if (!f) return;
+  uint8_t h = 0xFF;
+  bool ok = f.read(&h, 1) == 1;
+  f.close();
+  if (ok && (h == HAND_RIGHT || h == HAND_LEFT)) g_hand = h;
+}
+
+static void saveHand() {
+  InternalFS.remove(HAND_FILE);
+  Adafruit_LittleFS_Namespace::File f = InternalFS.open(HAND_FILE, Adafruit_LittleFS_Namespace::FILE_O_WRITE);
+  if (!f) return;
+  f.write(&g_hand, 1);
+  f.close();
+}
+
+// 기기 정보 패킷 (웹이 손을 알아보는 데 씀). 옛 펌웨어는 이 패킷이 없으므로 웹은 BLE 이름으로도 판단한다.
+static void sendInfo() {
+  HitPacket p = {};
+  p.bytes[0] = PKT_INFO;
+  p.bytes[1] = g_hand;
+  p.bytes[2] = 1;
+  p.bytes[3] = g_mode;
+  p.bytes[4] = g_axisSaved ? 1 : 0;   // 형식 1에 추가: 축 맞추기 저장 여부 (옛 웹은 무시)
+  if (g_hitQueue) xQueueSend(g_hitQueue, &p, 0);
+}
+
+// 손 바꾸기: 저장 → 정보 패킷 → 0.5초 뒤 다시 켬 (광고 이름은 BLE 시작 때만 정해져서)
+static void setHand(uint8_t h) {
+  if (h == g_hand) { sendInfo(); return; }
+  g_hand = h;
+  saveHand();
+  sendInfo();
+  g_rebootAtMs = millis() + 500;
+  if (!DEBUG_RAW) {
+    Serial.print(F("[CMD] 손 = "));
+    Serial.print(h == HAND_LEFT ? F("왼손") : F("오른손"));
+    Serial.print(F(" — 이름 "));
+    Serial.print(bleName());
+    Serial.println(F("로 다시 켭니다"));
   }
 }
 
@@ -740,7 +805,10 @@ static void saveStickAxis() {
 // [설명] 축 맞추기: 스틱 끝을 천장으로 세우고 가만히 있으면 가속도계에는 중력의 반작용(+1g)이
 //   "센서 기준 위쪽" = 스틱 끝 방향으로 읽힌다. 그래서 직전 0.2초 가속도 평균을 정규화하면 그게 스틱 축이다.
 //   센서를 비스듬히 붙여도 맞는다. 0.2초 동안 흔들렸거나 1g가 아니면 실패로 보고 바꾸지 않는다.
-static void calibrateAxis() {
+static void sendAxisResult(bool ok, bool quiet = false);
+
+// 링버퍼(최근 0.2초)가 가만히 있고 중력 1g면 그 방향을 축으로 저장. 성공하면 true
+static bool tryAxisFromRing() {
   bool ok = false;
   Vec3 m = { 0, 0, 0 };
   uint16_t n = g_ring.count;
@@ -762,9 +830,30 @@ static void calibrateAxis() {
       g_stickAxis = { m.x / mn, m.y / mn, m.z / mn };
       g_orient.setAxis(g_stickAxis);
       saveStickAxis();
+      g_axisSaved = true;
     }
   }
-  if (!DEBUG_RAW) {
+  return ok;
+}
+
+// 명령 a: 바로 판단하지 않고 최대 4초 동안 "가만히 있는 0.2초"를 기다린다 (카운트다운에 정확히 맞출 필요 없음)
+static void calibrateAxis() {
+  g_axisArmUntilMs = millis() + 4000;
+  if (!DEBUG_RAW) Serial.println(F("[AXIS] 스틱 끝을 천장으로 세우고 잠깐 가만히 — 4초 안에"));
+}
+
+// 100Hz마다 (축 기다리는 중이면)
+static void pollAxisArm(uint32_t nowMs) {
+  if (!g_axisArmUntilMs) return;
+  bool ok = tryAxisFromRing();
+  bool timeout = (int32_t)(nowMs - g_axisArmUntilMs) >= 0;
+  if (!ok && !timeout) return;
+  g_axisArmUntilMs = 0;
+  sendAxisResult(ok);
+}
+
+static void sendAxisResult(bool ok, bool quiet) {
+  if (!DEBUG_RAW && !quiet) {
     if (ok) {
       Serial.print(F("[AXIS] 스틱 축 저장 ("));
       Serial.print(g_stickAxis.x, 2); Serial.print(',');
@@ -772,7 +861,7 @@ static void calibrateAxis() {
       Serial.print(g_stickAxis.z, 2);
       Serial.println(F(") — 이제 스틱을 스네어 쪽으로 겨누고 'c'"));
     } else {
-      Serial.println(F("[AXIS] 실패 — 스틱 끝을 천장으로 세우고 가만히 든 채 다시 'a'"));
+      Serial.println(F("[AXIS] 실패 — 4초 안에 가만히 있는 순간이 없었음. 스틱 끝을 천장으로 세우고 다시 'a'"));
     }
   }
   HitPacket p;
@@ -787,9 +876,51 @@ static void calibrateAxis() {
   if (g_hitQueue) xQueueSend(g_hitQueue, &p, 0);
 }
 
+// 휘둘러서 축 찾기 진행 · 결과 패킷
+static void sendLearn(uint8_t state, uint8_t why) {
+  HitPacket p = {};
+  p.bytes[0] = PKT_LEARN;
+  p.bytes[1] = (uint8_t)g_learn.hits();
+  p.bytes[2] = airband::AxisLearner::NEED_HITS;
+  p.bytes[3] = state;
+  p.bytes[4] = why;
+  if (g_hitQueue) xQueueSend(g_hitQueue, &p, 0);
+}
+
+static void startLearn() {
+  g_learn.start();
+  g_learnUntilMs = millis() + 45000;
+  sendLearn(0, 0);
+  if (!DEBUG_RAW) Serial.println(F("[AXIS] 휘둘러서 축 찾기 — 스틱을 화면 쪽으로 들고 손목으로 드럼 치듯 12번 (여러 드럼)"));
+}
+
+// 끝났으면 축 저장 · 결과 보내기
+static void finishLearn(bool timeout) {
+  airband::Vec3 a;
+  float q = 0;
+  uint8_t why = 1;
+  bool ok = !timeout && g_learn.result(a, q, why);
+  g_learn.stop();
+  g_learnUntilMs = 0;
+  if (ok) {
+    g_stickAxis = a;
+    g_orient.setAxis(g_stickAxis);
+    saveStickAxis();
+    g_axisSaved = true;
+  }
+  sendLearn(ok ? 1 : 2, ok ? 0 : why);
+  sendAxisResult(ok, true);
+  if (!DEBUG_RAW) {
+    Serial.print(F("[AXIS] 휘둘러서 축 찾기 "));
+    Serial.print(ok ? F("성공 · 점수 ") : F("실패 · 이유 "));
+    if (ok) Serial.println(q, 2); else Serial.println(why);
+  }
+}
+
 static void printStatus() {
   if (DEBUG_RAW) return;
-  Serial.print(F("[STATUS] IMU="));     Serial.print(imuName());
+  Serial.print(F("[STATUS] hand="));    Serial.print(g_hand == HAND_LEFT ? 'L' : 'R');
+  Serial.print(F(" IMU="));             Serial.print(imuName());
   Serial.print(F(" BLE="));             Serial.print(Bluefruit.connected() ? F("연결") : F("대기"));
   Serial.print(F(" mode="));            Serial.print(g_mode == MODE_CONDUCT ? F("conduct") : F("drum"));
   Serial.print(F(" stream="));          Serial.print(g_streamMotion ? F("on") : F("off"));
@@ -837,6 +968,13 @@ static void printStatus() {
 //   k : 지휘 모드 (타격 대신 박을 보냄)   d : 드럼 모드 (기본)
 //   a : 축 맞추기 — 스틱 끝을 천장으로 세운 채 보내면 스틱 축을 다시 잰다 (그다음 c)
 //   1 · 2 · 3 : 드럼 간격 좁게(25°) · 보통(40°) · 넓게(55°)
+//   7 · 8 · 9 : 크래시 높이 낮게(18°) · 보통(25°) · 높게(35°) — 웹은 1~3 다음에 보낸다
+//   L · R : 이 스틱을 왼손 · 오른손으로 (저장 후 다시 켬, BLE 이름 AirBand-L · AirBand-R)
+//   i : 기기 정보 패킷(PKT_INFO) 보내기 — 웹이 손을 확인할 때 ([4] = 축 저장 여부)
+//   < · > : 좌우 기준 1° 옮기기 (< = 지금 방향을 1° 더 왼쪽으로 읽음, > = 오른쪽)
+//   ^ · _ : 위아래 기준 1° 옮기기 (^ = 1° 더 위로 읽음)
+//     웹이 연주가 끝나면 "어느 드럼을 노렸는데 실제로는 몇 ° 빗나갔나"를 재서 이 명령을 여러 번 보낸다
+//   w : 휘둘러서 축 찾기 — 드럼 치듯 12번 치면 축을 계산해 저장 (진행 PKT_LEARN, 결과 PKT_AXIS)
 //   ? : 상태 한 줄 출력 (시리얼)
 static void handleCommand(int c) {
   switch (c) {
@@ -847,6 +985,7 @@ static void handleCommand(int c) {
     case 'm': case 'M': g_streamMotion = true;  break;
     case 'x': case 'X': g_streamMotion = false; break;
     case 'a': case 'A': calibrateAxis();        break;
+    case 'w': case 'W': startLearn();           break;
     case 'k': case 'K': g_mode = MODE_CONDUCT; g_ictus.reset(); break;
     case 'd': case 'D': g_mode = MODE_DRUM;     break;
     case '1': case '2': case '3': {
@@ -855,6 +994,17 @@ static void handleCommand(int c) {
       if (!DEBUG_RAW) { Serial.print(F("[CMD] 드럼 간격 좌우 ")); Serial.print(z[0], 0); Serial.print(F("° 위 ")); Serial.print(z[1], 0); Serial.println('°'); }
       break;
     }
+    case '7': case '8': case '9':
+      ZONES.upDeg = CRASH_PRESETS[c - '7'];
+      if (!DEBUG_RAW) { Serial.print(F("[CMD] 크래시 높이 ")); Serial.print(ZONES.upDeg, 0); Serial.println('°'); }
+      break;
+    case 'L': case 'l': setHand(HAND_LEFT);     break;
+    case 'R': case 'r': setHand(HAND_RIGHT);    break;
+    case 'i': case 'I': sendInfo();             break;
+    case '<':           g_orient.nudge(+1.0f, 0);   break;
+    case '>':           g_orient.nudge(-1.0f, 0);   break;
+    case '^':           g_orient.nudge(0, +1.0f);   break;
+    case '_':           g_orient.nudge(0, -1.0f);   break;
     case '?':           printStatus();          break;
     default: break;     // 줄바꿈 등은 무시
   }
@@ -1000,6 +1150,21 @@ static void detectHit(float m0) {
     g_hasHit    = true;
     g_lastHitMs = g_m1Ms;
 
+    // 휘둘러서 축 찾기: 타격 직전 50ms(피크 앞 5샘플) 평균 자이로 = 내려치는 회전
+    if (g_learn.active() && g_ring.count >= 8) {
+      airband::Vec3 pre = { 0, 0, 0 };
+      const airband::Vec3& bz = g_gyroBias.bias;
+      for (uint16_t i = g_ring.count - 7; i < g_ring.count - 2; i++) {
+        const airband::Vec3& gy = g_ring.at(i).gyro;
+        pre.x += gy.x - bz.x; pre.y += gy.y - bz.y; pre.z += gy.z - bz.z;
+      }
+      pre = { pre.x / 5, pre.y / 5, pre.z / 5 };
+      uint16_t before = g_learn.hits();
+      g_learn.hit(pre, g_orient.gravityBody());
+      if (g_learn.hits() != before) sendLearn(0, 0);
+      if (g_learn.ready()) finishLearn(false);
+    }
+
     uint8_t cls = classifyHit(g_ring, g_m1Zone);
     uint8_t vel = magnitudeToVelocity(g_m1);
     if (cls == CLASS_NOISE) {
@@ -1054,7 +1219,8 @@ void setup() {
   Wire.begin();
   Wire.setClock(I2C_CLOCK_HZ);
 
-  if (!DEBUG_RAW) Serial.println(F("\n=== AirBand-R 2단계 (방향으로 드럼 고르기) ==="));
+  loadHand();
+  if (!DEBUG_RAW) { Serial.print(F("\n=== ")); Serial.print(bleName()); Serial.println(F(" (방향으로 드럼 고르기, 양손 공용) ===")); }
   if (recovered && !DEBUG_RAW) Serial.println(F("[I2C] 버스가 막혀 있어 풀었습니다 (SDA/SCL LOW → 클럭 9회 + STOP)"));
   i2cScan();
 
@@ -1102,8 +1268,8 @@ void setup() {
 
   if (!DEBUG_RAW) {
     Serial.print(F("[BLE] 광고 시작: "));
-    Serial.println(BLE_DEVICE_NAME);
-    Serial.println(F("[CMD] a=축 맞추기(스틱 세우고)  c=정면 맞추기  m/x=모션 스트림 켜기/끄기  k/d=지휘/드럼  ?=상태"));
+    Serial.println(bleName());
+    Serial.println(F("[CMD] a=축 맞추기(스틱 세우고)  c=정면 맞추기  m/x=모션 스트림 켜기/끄기  k/d=지휘/드럼  L/R=왼손/오른손  ?=상태"));
   }
 
   g_nextSampleUs = micros();
@@ -1184,6 +1350,7 @@ void loop() {
   pollButtons();
 #endif
   pollCommands();
+  if (g_rebootAtMs && (int32_t)(millis() - g_rebootAtMs) >= 0) NVIC_SystemReset();   // 손 바꾼 뒤
   uint32_t nowUs = micros();
   if (g_ledOffMs && (int32_t)(millis() - g_ledOffMs) >= 0) {
     digitalWrite(PIN_STATUS_LED, !LED_STATE_ON);
@@ -1216,6 +1383,12 @@ void loop() {
   uint32_t nowMs = millis();
   g_ring.push(s, nowMs);
   g_gyroBias.correct(s.gyro, s.acc);   // 정지 판정 · bias 갱신은 예전처럼 100Hz 묶음(0.5초)으로
+  pollAxisArm(nowMs);
+  if (g_learn.active()) {
+    const airband::Vec3& bz = g_gyroBias.bias;
+    g_learn.sample({ s.gyro.x - bz.x, s.gyro.y - bz.y, s.gyro.z - bz.z }, g_orient.gravityBody());
+    if ((int32_t)(nowMs - g_learnUntilMs) >= 0) finishLearn(true);
+  }
   uint8_t zone = g_orient.zone(ZONES);
   float m0 = sqrtf(s.acc.x * s.acc.x + s.acc.y * s.acc.y + s.acc.z * s.acc.z);
 

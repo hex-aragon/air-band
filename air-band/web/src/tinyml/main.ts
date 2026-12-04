@@ -130,7 +130,9 @@ window.addEventListener('keydown', (ev) => {
   if ((ev.key === 'c' || ev.key === 'C') && !(ev.target instanceof HTMLInputElement)) recenter();
 });
 
+// 스틱이 두 개 연결돼 있어도 학습 데이터는 한 스틱(오른손)으로만 모은다 (두 궤적이 섞이지 않게)
 conn.onMotion = (m: MotionEvent) => {
+  if ((m.hand ?? 0) !== 0) return;
   lastMotionAt = m.receivedAt;
   motionBuf.push({ h: m.headingDeg, e: m.elevationDeg, g: m.accelG, t: m.receivedAt });
   while (motionBuf.length && m.receivedAt - motionBuf[0].t > 800) motionBuf.shift();
@@ -151,6 +153,7 @@ function windowBefore(t: number): { x: number[]; maxG: number } | null {
 
 conn.onHit = (e) => {
   audio.play(e.cls, e.velocity);
+  if (e.hand !== 0) return;
   if (e.cls === 1) return; // 킥(버튼 2)은 모델 대상이 아님
   const w = windowBefore(e.receivedAt);
 
