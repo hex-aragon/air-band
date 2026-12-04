@@ -14,7 +14,7 @@
 
 import './header.css';
 import { CMD, HAND_NAME, MAX_STICKS, webBluetoothSupport, type AirBandConnection, type ConnState } from '../ble';
-import { ZONE_PRESETS, getZoneWidth, setZoneWidth, type ZoneWidth } from '../motion';
+import { CRASH_PRESETS, ZONE_PRESETS, getCrashHeight, getZoneWidth, setCrashHeight, setZoneWidth, zoneCommands, type CrashHeight, type ZoneWidth } from '../motion';
 import { isDevMode, setDevMode } from '../debuglog';
 import { DRUM_INFO } from '../drums';
 
@@ -273,12 +273,24 @@ function zoneControl(): HTMLElement {
     const b = el('button', getZoneWidth() === w ? 'on' : '', `${ZONE_PRESETS[w].label}<small>${ZONE_PRESETS[w].side}°</small>`);
     b.addEventListener('click', () => {
       setZoneWidth(w);
-      void conn?.send(String(w));
+      void conn?.send(zoneCommands());
       for (const x of seg.children) x.classList.toggle('on', x === b);
     });
     seg.append(b);
   }
   box.append(seg);
+  box.append(el('b', 'ab-zone-sub', '↑ 크래시 높이'), el('small', '', '크래시가 잘 안 나오면 낮게, 스네어가 크래시로 나오면 높게'));
+  const seg2 = el('div', 'ab-seg');
+  for (const h of [1, 2, 3] as CrashHeight[]) {
+    const b = el('button', getCrashHeight() === h ? 'on' : '', `${CRASH_PRESETS[h].label}<small>${CRASH_PRESETS[h].up}°</small>`);
+    b.addEventListener('click', () => {
+      setCrashHeight(h);
+      void conn?.send(zoneCommands());
+      for (const x of seg2.children) x.classList.toggle('on', x === b);
+    });
+    seg2.append(b);
+  }
+  box.append(seg2);
   return box;
 }
 
@@ -312,7 +324,7 @@ export function attachStick(c: AirBandConnection, o: StickOpts = {}): void {
     if (!pop.hidden && s !== 'connecting') togglePop(true);
     if (s === 'connected') {
       if (d && c.stickCount > 0 && /끊어졌/.test(d)) toast(d);
-      if (opts.zones) void c.send(String(getZoneWidth()));
+      if (opts.zones) void c.send(zoneCommands());
       if (grew) wantTwo = false;
       if (wantTwo && c.stickCount === 1 && !c.isPhone) {
         // 첫 스틱만 붙음: 바로 두 번째를 고르게 (맞추기 안내는 두 개 다 붙은 뒤에)
@@ -363,7 +375,10 @@ export function attachStick(c: AirBandConnection, o: StickOpts = {}): void {
     if (r.restored > 0) {
       toast(`✅ 지난번 ${noun()} ${r.restored}개에 자동으로 다시 붙었어요 — 소리가 안 나면 화면을 한 번 누르세요`);
     } else if (r.remembered > 0 && r.unsupported) {
-      toast(`🔌 이 브라우저는 새로고침하면 ${noun()} 연결이 풀려요 — [${noun()} 연결]을 다시 누르거나, 크롬 주소창에 chrome://flags/#enable-web-bluetooth-new-permissions-backend 를 켜면 자동으로 다시 붙어요`);
+      toast(`🔌 이 브라우저는 새로고침하면 ${noun()} 연결이 풀려요 — [${noun()} 연결]을 다시 누르거나, 크롬 주소창에 chrome://flags/#enable-web-bluetooth-new-permissions-backend 를 켜면 자동으로 다시 붙어요`, 12000);
+    } else if (r.remembered > 0 && r.noWatch) {
+      // 기기 목록은 받았지만 광고 기다리기(watchAdvertisements)가 없어 못 붙음 → 크롬 설정 하나 더
+      toast(`🔌 자동으로 다시 붙으려면 크롬 설정이 하나 더 필요해요 — 주소창에 chrome://flags/#enable-experimental-web-platform-features 를 입력해 Enabled로 바꾸고 크롬을 다시 시작하세요. 지금은 [${noun()} 연결]을 눌러 주세요`, 15000);
     } else if (r.remembered > 0) {
       toast(`🔌 지난번 ${noun()}을 못 찾았어요 — 보드 전원을 켜고 [${noun()} 연결]을 눌러 주세요`);
     }
@@ -591,9 +606,9 @@ function wizardHit(cls: number, hand: number): void {
 // ---------------------------------------------------------------------------
 // 짧은 알림
 // ---------------------------------------------------------------------------
-export function toast(msg: string): void {
+export function toast(msg: string, ms = 3200): void {
   const t = el('div', 'ab-toast', msg);
   document.body.append(t);
-  setTimeout(() => t.classList.add('out'), 3200);
-  setTimeout(() => t.remove(), 3700);
+  setTimeout(() => t.classList.add('out'), ms);
+  setTimeout(() => t.remove(), ms + 500);
 }

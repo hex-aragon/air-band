@@ -454,6 +454,7 @@ function startGame(continueMs?: number): void {
   if (devMode)
     playLog.begin(titleOf(pick), game.notes.length, () => songStart, {
       zoneWidth: getZoneWidth(),
+      crashDeg: ZONE_DEG.up,
       offsetMs: settings.offsetMs,
       autoKick: settings.autoKick,
       level: settings.level,

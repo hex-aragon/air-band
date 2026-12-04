@@ -221,7 +221,9 @@ function setKeep(id: string, on: boolean): void {
 }
 
 /** restore() 결과: 다시 붙인 스틱 수, 또는 기억한 스틱이 없음 / 브라우저가 못 함 */
-export type RestoreResult = { restored: number; remembered: number; unsupported: boolean };
+//   noWatch: 브라우저에 watchAdvertisements가 없음 (크롬 "Experimental Web Platform features" 설정이 꺼져 있음).
+//            이러면 새로고침 직후 보드를 아직 "못 본" 상태라 gatt.connect()가 실패하기 쉽다 (특히 Windows)
+export type RestoreResult = { restored: number; remembered: number; unsupported: boolean; noWatch?: boolean };
 
 export class AirBandConnection {
   onHit: (e: HitEvent) => void = () => {};
@@ -405,7 +407,8 @@ export class AirBandConnection {
     const restored = results.filter(Boolean).length;
     this.emitState(this.boards.some((b) => b.ready) ? 'connected' : 'disconnected');
     this.restoring = false;
-    return { restored, remembered: ids.length, unsupported: false };
+    const noWatch = !('watchAdvertisements' in (devices[0] as object));
+    return { restored, remembered: ids.length, unsupported: false, noWatch };
   }
 
   private async restoreOne(device: BluetoothDevice, waitMs: number): Promise<boolean> {

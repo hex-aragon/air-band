@@ -201,9 +201,11 @@ static const Vec3  STICK_AXIS     = { 1.0f, 0.0f, 0.0f };
 //   아래는 명령이 오기 전(부팅 직후) 기본값 = 보통.
 static const float ZONE_LEFT_DEG  = 40.0f;  // 하이햇 경계. 스네어인데 하이햇이 나오면 ↑
 static const float ZONE_RIGHT_DEG = 40.0f;  // 탐 경계. 스네어인데 탐이 나오면 ↑
-static const float ZONE_UP_DEG    = 35.0f;  // 크래시 경계. 내려칠 때 크래시가 나오면 ↑
+static const float ZONE_UP_DEG    = 25.0f;  // 크래시 경계. 내려칠 때 크래시가 나오면 ↑ (2026-12-04 35 → 25: 너무 높이 들어야 했음)
 // 드럼 간격 단계: [좌우°, 위°]
-static const float ZONE_PRESETS[3][2] = { { 25.0f, 25.0f }, { 40.0f, 35.0f }, { 55.0f, 45.0f } };
+static const float ZONE_PRESETS[3][2] = { { 25.0f, 25.0f }, { 40.0f, 25.0f }, { 55.0f, 25.0f } };
+// 크래시 높이 3단계 (명령 7 · 8 · 9) — 드럼 간격과 따로. 웹 motion.ts CRASH_PRESETS와 같은 값
+static const float CRASH_PRESETS[3] = { 18.0f, 25.0f, 35.0f };
 
 // 방향 추정 필터 (orientation.h)
 static const float ORIENT_KP      = 1.0f;   // 중력으로 기울기를 바로잡는 세기
@@ -966,6 +968,7 @@ static void printStatus() {
 //   k : 지휘 모드 (타격 대신 박을 보냄)   d : 드럼 모드 (기본)
 //   a : 축 맞추기 — 스틱 끝을 천장으로 세운 채 보내면 스틱 축을 다시 잰다 (그다음 c)
 //   1 · 2 · 3 : 드럼 간격 좁게(25°) · 보통(40°) · 넓게(55°)
+//   7 · 8 · 9 : 크래시 높이 낮게(18°) · 보통(25°) · 높게(35°) — 웹은 1~3 다음에 보낸다
 //   L · R : 이 스틱을 왼손 · 오른손으로 (저장 후 다시 켬, BLE 이름 AirBand-L · AirBand-R)
 //   i : 기기 정보 패킷(PKT_INFO) 보내기 — 웹이 손을 확인할 때 ([4] = 축 저장 여부)
 //   < · > : 좌우 기준 1° 옮기기 (< = 지금 방향을 1° 더 왼쪽으로 읽음, > = 오른쪽)
@@ -991,6 +994,10 @@ static void handleCommand(int c) {
       if (!DEBUG_RAW) { Serial.print(F("[CMD] 드럼 간격 좌우 ")); Serial.print(z[0], 0); Serial.print(F("° 위 ")); Serial.print(z[1], 0); Serial.println('°'); }
       break;
     }
+    case '7': case '8': case '9':
+      ZONES.upDeg = CRASH_PRESETS[c - '7'];
+      if (!DEBUG_RAW) { Serial.print(F("[CMD] 크래시 높이 ")); Serial.print(ZONES.upDeg, 0); Serial.println('°'); }
+      break;
     case 'L': case 'l': setHand(HAND_LEFT);     break;
     case 'R': case 'r': setHand(HAND_RIGHT);    break;
     case 'i': case 'I': sendInfo();             break;

@@ -12,34 +12,57 @@ import type { MotionEvent } from './ble';
  * 좌우 이 각도 이상 → 하이햇 / 탐, 위로 이 각도 이상 → 크래시
  */
 export type ZoneWidth = 1 | 2 | 3;
-export const ZONE_PRESETS: Record<ZoneWidth, { side: number; up: number; label: string }> = {
-  1: { side: 25, up: 25, label: '좁게' },
-  2: { side: 40, up: 35, label: '보통' },
-  3: { side: 55, up: 45, label: '넓게' },
+export const ZONE_PRESETS: Record<ZoneWidth, { side: number; label: string }> = {
+  1: { side: 25, label: '좁게' },
+  2: { side: 40, label: '보통' },
+  3: { side: 55, label: '넓게' },
+};
+/**
+ * 크래시 높이 3단계 — 펌웨어 CRASH_PRESETS와 같은 값. 드럼 간격 명령 다음에 '7' · '8' · '9'로 보드에 알린다.
+ * 위로 이 각도 이상 들고 치면 크래시. (2026-12-04 전에는 간격에 묶여 35~45°라 너무 높았음)
+ */
+export type CrashHeight = 1 | 2 | 3;
+export const CRASH_PRESETS: Record<CrashHeight, { up: number; label: string }> = {
+  1: { up: 18, label: '낮게' },
+  2: { up: 25, label: '보통' },
+  3: { up: 35, label: '높게' },
 };
 const ZONE_KEY = 'airband.zoneWidth';
-function loadZoneWidth(): ZoneWidth {
+const CRASH_KEY = 'airband.crashHeight';
+function loadSetting<T extends number>(key: string, def: T): T {
   try {
-    const v = Number(localStorage.getItem(ZONE_KEY));
-    return v === 1 || v === 2 || v === 3 ? v : 3;
+    const v = Number(localStorage.getItem(key));
+    return v === 1 || v === 2 || v === 3 ? (v as T) : def;
   } catch {
-    return 3;
+    return def;
   }
 }
-let zoneWidth: ZoneWidth = loadZoneWidth();
-/** 지금 구역 경계 (도). 값은 setZoneWidth()로만 바뀐다 — 그림 · 폰 모드 · 마우스 판정이 모두 이 객체를 읽는다 */
-export const ZONE_DEG = { left: ZONE_PRESETS[zoneWidth].side, right: ZONE_PRESETS[zoneWidth].side, up: ZONE_PRESETS[zoneWidth].up };
+let zoneWidth = loadSetting<ZoneWidth>(ZONE_KEY, 3);
+let crashHeight = loadSetting<CrashHeight>(CRASH_KEY, 2);
+/** 지금 구역 경계 (도). 값은 setZoneWidth() · setCrashHeight()로만 바뀐다 — 그림 · 폰 모드 · 마우스 판정이 모두 이 객체를 읽는다 */
+export const ZONE_DEG = { left: ZONE_PRESETS[zoneWidth].side, right: ZONE_PRESETS[zoneWidth].side, up: CRASH_PRESETS[crashHeight].up };
 const zoneListeners: (() => void)[] = [];
 export const getZoneWidth = () => zoneWidth;
-export function setZoneWidth(w: ZoneWidth): void {
-  zoneWidth = w;
-  ZONE_DEG.left = ZONE_DEG.right = ZONE_PRESETS[w].side;
-  ZONE_DEG.up = ZONE_PRESETS[w].up;
+export const getCrashHeight = () => crashHeight;
+/** 보드에 보낼 명령: 드럼 간격(1~3) 다음 크래시 높이(7~9). 옛 펌웨어는 7~9를 무시한다 */
+export const zoneCommands = (): string => `${zoneWidth}${6 + crashHeight}`;
+function save(key: string, v: number): void {
   try {
-    localStorage.setItem(ZONE_KEY, String(w));
+    localStorage.setItem(key, String(v));
   } catch {
     // 저장 불가 — 이번 방문만
   }
+}
+export function setZoneWidth(w: ZoneWidth): void {
+  zoneWidth = w;
+  ZONE_DEG.left = ZONE_DEG.right = ZONE_PRESETS[w].side;
+  save(ZONE_KEY, w);
+  for (const f of zoneListeners) f();
+}
+export function setCrashHeight(h: CrashHeight): void {
+  crashHeight = h;
+  ZONE_DEG.up = CRASH_PRESETS[h].up;
+  save(CRASH_KEY, h);
   for (const f of zoneListeners) f();
 }
 export function onZoneChange(f: () => void): void {

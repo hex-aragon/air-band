@@ -243,7 +243,9 @@ export class KitScene {
     return best;
   }
   private spotXY(spot: DrumSpot): { x: number; y: number } {
-    return { x: this.X(spot.h), y: this.Y(spot.e) };
+    // 심벌은 크래시 경계(크래시 높이 설정)를 따라 오르내린다. 기준 배치는 경계 35°일 때의 e
+    const e = spot.cls === CLS.crash ? spot.e + (ZONE_DEG.up - 35) * 0.8 : spot.e;
+    return { x: this.X(spot.h), y: this.Y(e) };
   }
   /** 쉬는 자세: 스네어 위에서 살짝 숨쉬듯 */
   private restXY(now: number): { x: number; y: number } {

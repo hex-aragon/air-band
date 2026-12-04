@@ -114,6 +114,7 @@ body.ab-app {
 .ab-note { margin: 2px 6px; font-size: 12px; color: var(--ab-dim); }
 .ab-zone { display: grid; gap: 6px; padding: 10px 12px; border-radius: 10px; background: #1b1f2c; border: 1px solid #262b3c; }
 .ab-zone small { color: var(--ab-dim); font-size: 12px; }
+.ab-zone .ab-zone-sub { margin-top: 6px; }
 .ab-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .ab-seg button {
   font: inherit;
