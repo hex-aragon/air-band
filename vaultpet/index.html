@@ -3,29 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#2c2850">
-<title>볼트펫</title>
-  <script type="module" crossorigin src="./assets/index-DVERViG4.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-DmMu-YY4.css">
+<meta name="theme-color" content="#cfd2d0">
+<title>VaultPet</title>
+  <script type="module" crossorigin src="./assets/index-DKPMNfyV.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-aZXK7rFH.css">
 </head>
 <body>
 <canvas id="stage" aria-hidden="true"></canvas>
 <header>
-  <button id="wallet" class="pill"><b id="balance">볼트펫</b><span id="net">세폴리아 테스트</span></button>
-  <span id="battery" class="pill small" hidden></span>
+  <button id="wallet" class="pill"><b id="balance">VaultPet</b><span id="net" hidden>세폴리아</span></button>
+  <span id="side"><span id="battery" class="small" hidden></span><a id="other" class="small" href="./?wallet">지갑</a></span>
 </header>
 <main>
-  <p id="say" role="status" aria-live="polite">안녕! 나랑 놀자</p>
+  <p id="say" role="status" aria-live="polite"></p>
   <section id="card" hidden>
     <strong id="amount"></strong><span id="who"></span><code id="to"></code>
-    <div id="confirm" hidden><button id="yes" class="main">맞아요</button><button id="no">아니에요</button></div>
+    <div id="confirm" hidden><button id="yes" class="main">보내기</button><button id="no">취소</button></div>
     <a id="link" target="_blank" rel="noopener" hidden>이더스캔에서 보기</a>
   </section>
   <button id="connect" class="main big">보드 연결</button>
   <section id="talk">
     <div id="chips"></div>
-    <form id="form"><button type="button" id="mic" aria-label="말하기"><svg viewBox="0 0 24 24" width="38" height="38" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5"/><path d="M5 11.5a7 7 0 0 0 14 0M12 18.5V22"/></svg></button>
-    <input id="text" autocomplete="off" enterkeyhint="send" aria-label="할 말 쓰기" placeholder="말하거나 쓰세요"><button id="go">확인</button></form>
+    <form id="form"><button type="button" id="mic" aria-label="말하기"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5"/><path d="M5 11.5a7 7 0 0 0 14 0M12 18.5V22"/></svg></button>
+    <input id="text" autocomplete="off" enterkeyhint="send" aria-label="할 말 쓰기" placeholder="말하거나 입력"><button id="go">확인</button></form>
   </section>
 </main>
 <dialog id="songs">
@@ -41,7 +41,7 @@
 <audio id="player" hidden></audio>
 <dialog id="sheet">
   <h2>내 지갑</h2>
-  <p>이 주소로 세폴리아 테스트 이더를 받으세요. 진짜 돈은 보내지 마세요.</p>
+  <p>이 주소로 세폴리아 이더를 받으세요. 진짜 돈은 보내지 마세요.</p>
   <code id="mine"></code>
   <button id="copy" class="main">주소 복사</button>
   <a class="btn" href="https://cloud.google.com/application/web3/faucet/ethereum/sepolia" target="_blank" rel="noopener">무료 테스트 이더 받기</a>
