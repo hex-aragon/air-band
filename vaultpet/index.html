@@ -83,8 +83,8 @@ $('connect').onclick=async()=>{
   if(!navigator.bluetooth) return;
   $('connect').disabled=true;
   try{
-    say('목록에서 VaultPet을 고르세요');
-    const d=await navigator.bluetooth.requestDevice({filters:[{name:'VaultPet'}],optionalServices:[NUS]});
+    say('목록에서 VaultPet을 고르세요. 뒤 네 글자는 보드 화면 왼쪽 아래와 같아요');
+    const d=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'VaultPet'}],optionalServices:[NUS]});
     if(device!==d){ device=d; d.addEventListener('gattserverdisconnected',lost); }
     say('연결하는 중…');
     const s=await (await d.gatt.connect()).getPrimaryService(NUS);
@@ -97,7 +97,7 @@ $('connect').onclick=async()=>{
     view(true); say('연결됐어요!','happy');
     await send('?');
     // 자동 꺼짐이 계속 미뤄지지 않게 배터리는 가끔만 묻는다. 5분이 지나면 묻지 않는다.
-    let n=0; clearInterval(poll); poll=setInterval(()=>{ if(rx&&++n<10) send('?').catch(()=>{}); },30000);
+    let n=0; clearInterval(poll); poll=setInterval(()=>{ if(rx&&++n<20) send('?').catch(()=>{}); },30000);
   }catch(e){
     if(e.name==='NotFoundError') say('고르지 않았어요. 다시 눌러 주세요');
     else { if(device&&device.gatt.connected) device.gatt.disconnect(); say('연결하지 못했어요. 보드를 껐다 켜고 다시 해 주세요','sad'); }
