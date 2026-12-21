@@ -2,125 +2,56 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>루돌프 지갑 연습</title>
-<style>
-*{box-sizing:border-box}
-body{margin:0;min-height:100vh;background:#12304a;color:#fff;font:700 22px/1.45 system-ui,"Malgun Gothic",sans-serif;display:flex;justify-content:center}
-main{width:100%;max-width:520px;padding:20px 18px 32px;display:flex;flex-direction:column;gap:16px}
-h1{font-size:32px;margin:0;text-align:center}
-#deer{width:min(66vw,270px);margin:0 auto;display:block}
-#msg{background:#fff;color:#12304a;border-radius:20px;padding:16px;font-size:26px;text-align:center;min-height:76px}
-button{font:inherit;font-size:28px;min-height:76px;border:0;border-radius:20px;background:#ffcf3f;color:#241a00;padding:12px}
-button.red{background:#e5383b;color:#fff}
-button:disabled{opacity:.45}
-button:focus-visible{outline:5px solid #fff;outline-offset:3px}
-#bat{text-align:center;font-size:21px;word-break:keep-all}
-small{font-size:18px;font-weight:500;color:#cfe0ee;text-align:center}
-[hidden]{display:none!important}
-#nose{transform-origin:100px 122px;animation:glow 1.4s infinite alternate}
-#deer.happy{animation:hop .45s 5}
-.tear,.smile,.frown{display:none}
-.happy .smile,.sad .frown,.sad .tear{display:block}
-.happy .calm,.sad .calm{display:none}
-@keyframes glow{to{transform:scale(1.12)}}
-@keyframes hop{50%{transform:translateY(-16px)}}
-@media(prefers-reduced-motion:reduce){*{animation:none!important}}
-</style>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#2c2850">
+<title>볼트펫</title>
+  <script type="module" crossorigin src="./assets/index-DVERViG4.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-DmMu-YY4.css">
 </head>
 <body>
+<canvas id="stage" aria-hidden="true"></canvas>
+<header>
+  <button id="wallet" class="pill"><b id="balance">볼트펫</b><span id="net">세폴리아 테스트</span></button>
+  <span id="battery" class="pill small" hidden></span>
+</header>
 <main>
-  <h1>루돌프 지갑 연습</h1>
-  <svg id="deer" viewBox="0 0 200 180" role="img" aria-label="루돌프">
-    <g stroke="#c98b4a" stroke-width="9" stroke-linecap="round" fill="none"><path d="M72 52 56 12M64 32 38 22M128 52l16-40M136 32l26-10"/></g>
-    <path d="M50 74 8 66q14 30 44 28zM150 74l42-8q-14 30-44 28z" fill="#a4652f"/>
-    <rect x="44" y="46" width="112" height="118" rx="50" fill="#bd7a3c"/>
-    <ellipse cx="100" cy="132" rx="42" ry="30" fill="#f0d3ac"/>
-    <g fill="#2a1608"><ellipse cx="76" cy="92" rx="9" ry="12"/><ellipse cx="124" cy="92" rx="9" ry="12"/></g>
-    <g fill="#fff"><circle cx="79" cy="87" r="3.5"/><circle cx="127" cy="87" r="3.5"/></g>
-    <g fill="#ff9d8a" opacity=".75"><circle cx="58" cy="114" r="8"/><circle cx="142" cy="114" r="8"/></g>
-    <circle id="nose" cx="100" cy="122" r="14" fill="#f0272d"/><circle cx="95" cy="117" r="4" fill="#fff" opacity=".8"/>
-    <g fill="none" stroke="#2a1608" stroke-width="4" stroke-linecap="round">
-      <path class="calm" d="M90 146q10 7 20 0"/><path class="smile" d="M84 143q16 20 32 0"/><path class="frown" d="M88 151q12-10 24 0"/></g>
-    <path class="tear" d="M66 106q-7 11 0 14 7-3 0-14z" fill="#5cc3ff"/>
-  </svg>
-  <div id="msg" role="status" aria-live="polite">보드를 켜고 아래 버튼을 누르세요</div>
-  <div id="bat" hidden></div>
-  <button id="connect">블루투스 연결</button>
-  <button id="ask" hidden>연습 결제 보내기</button>
-  <button id="off" class="red" hidden>연결 끊기</button>
-  <small>연습용입니다. 진짜 돈은 나가지 않습니다.</small>
+  <p id="say" role="status" aria-live="polite">안녕! 나랑 놀자</p>
+  <section id="card" hidden>
+    <strong id="amount"></strong><span id="who"></span><code id="to"></code>
+    <div id="confirm" hidden><button id="yes" class="main">맞아요</button><button id="no">아니에요</button></div>
+    <a id="link" target="_blank" rel="noopener" hidden>이더스캔에서 보기</a>
+  </section>
+  <button id="connect" class="main big">보드 연결</button>
+  <section id="talk">
+    <div id="chips"></div>
+    <form id="form"><button type="button" id="mic" aria-label="말하기"><svg viewBox="0 0 24 24" width="38" height="38" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5"/><path d="M5 11.5a7 7 0 0 0 14 0M12 18.5V22"/></svg></button>
+    <input id="text" autocomplete="off" enterkeyhint="send" aria-label="할 말 쓰기" placeholder="말하거나 쓰세요"><button id="go">확인</button></form>
+  </section>
 </main>
-<script>
-// 보드의 블루투스 글자 통로(Nordic UART) 주소다.
-const NUS='6e400001-b5a3-f393-e0a9-e50e24dcca9e', RX='6e400002-b5a3-f393-e0a9-e50e24dcca9e', TX='6e400003-b5a3-f393-e0a9-e50e24dcca9e';
-const $=id=>document.getElementById(id);
-let device=null, rx=null, waiting=null, timer=0, poll=0, buf='', queue=Promise.resolve();
-const say=(t,m='')=>{ $('msg').textContent=t; $('deer').setAttribute('class',m); };
-function view(on){ $('connect').hidden=on; $('ask').hidden=$('off').hidden=$('bat').hidden=!on; }
-function done(){ waiting=null; clearTimeout(timer); $('ask').disabled=false; }
-// 한 번에 20바이트씩, 앞의 전송이 끝난 뒤 보낸다.
-function send(line){
-  const b=new TextEncoder().encode(line+'\n'), ch=rx;
-  queue=queue.catch(()=>{}).then(async()=>{ for(let i=0;i<b.length;i+=20) await ch.writeValueWithResponse(b.slice(i,i+20)); });
-  return queue;
-}
-function battery([mv,chg,fault]){
-  if(+fault){ $('bat').textContent='⚠️ 배터리를 뽑으세요!'; return; }
-  const p=Math.max(0,Math.min(100,Math.round((mv-3400)/7)));
-  $('bat').textContent=`배터리 약 ${p}% (${(mv/1000).toFixed(2)}V)${+chg?' · 충전 중':''}`;
-}
-function onLine(s){
-  const [k,...v]=s.trim().split(' ');
-  if(k==='BAT') battery(v);
-  if(!waiting||v[0]!==waiting) return;
-  if(k==='YES'){ done(); say('승인했어요! 연습 성공','happy'); }
-  if(k==='NO'){ done(); say('거절했어요','sad'); }
-  if(k==='BUSY'){ done(); say('보드가 다른 요청을 보고 있어요. 잠시 뒤 다시 해 주세요','sad'); }
-}
-function lost(){ if(!rx) return; clearInterval(poll); rx=null; buf=''; done(); view(false); say('연결이 끊겼어요. 보드가 켜져 있는지 보세요','sad'); }
-$('connect').onclick=async()=>{
-  if(!navigator.bluetooth) return;
-  $('connect').disabled=true;
-  try{
-    say('목록에서 VaultPet을 고르세요. 뒤 네 글자는 보드 화면 왼쪽 아래와 같아요');
-    const d=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'VaultPet'}],optionalServices:[NUS]});
-    if(device!==d){ device=d; d.addEventListener('gattserverdisconnected',lost); }
-    say('연결하는 중…');
-    // 주변이 붐비면 첫 연결이 자주 실패하므로 세 번까지 다시 한다.
-    let tx, r;
-    for(let n=1;;n++){
-      try{
-        const s=await (await d.gatt.connect()).getPrimaryService(NUS);
-        tx=await s.getCharacteristic(TX); r=await s.getCharacteristic(RX); break;
-      }catch(e){ if(n===3) throw e; say(`다시 연결하는 중… (${n+1}번째)`); await new Promise(f=>setTimeout(f,700)); }
-    }
-    rx=r;
-    tx.addEventListener('characteristicvaluechanged',e=>{
-      buf+=new TextDecoder().decode(e.target.value); let i;
-      while((i=buf.indexOf('\n'))>=0){ const l=buf.slice(0,i); buf=buf.slice(i+1); onLine(l); }
-    });
-    await tx.startNotifications();
-    view(true); say('연결됐어요!','happy');
-    await send('?');
-    // 자동 꺼짐이 계속 미뤄지지 않게 배터리는 가끔만 묻는다. 5분이 지나면 묻지 않는다.
-    let n=0; clearInterval(poll); poll=setInterval(()=>{ if(rx&&++n<20) send('?').catch(()=>{}); },30000);
-  }catch(e){
-    if(e.name==='NotFoundError') say('고르지 않았어요. 다시 눌러 주세요');
-    else { if(device&&device.gatt.connected) device.gatt.disconnect(); say('연결하지 못했어요. 보드를 껐다 켜고 다시 해 주세요','sad'); }
-  }finally{ $('connect').disabled=false; }
-};
-$('ask').onclick=async()=>{
-  waiting=crypto.randomUUID(); $('ask').disabled=true;
-  say('보드를 보세요! 1번째 버튼은 승인, 2번째 버튼은 거절');
-  timer=setTimeout(()=>{ done(); say('답이 없어요. 다시 해 주세요','sad'); },65000);
-  try{ await send('TST 0.001 '+waiting); }catch(e){ if(waiting){ done(); say('보내지 못했어요. 다시 해 주세요','sad'); } }
-};
-$('off').onclick=()=>device.gatt.disconnect();
-if(!navigator.bluetooth){
-  $('connect').hidden=true;
-  say(/iPhone|iPad/.test(navigator.userAgent)?'아이폰 사파리는 블루투스를 못 써요. Bluefy 앱에서 이 주소를 여세요':'크롬으로 열어 주세요');
-}
-</script>
+<dialog id="songs">
+  <h2>노래</h2>
+  <button id="quiet" class="main" hidden>노래 끄기</button>
+  <div id="list"></div>
+  <h2>내 폰에 있는 노래</h2>
+  <p>고른 노래는 이 폰에서만 틀어요. 인터넷에 올라가지 않아요.</p>
+  <label class="btn main" for="files">노래 파일 고르기</label><input id="files" type="file" accept="audio/*,.mp3,.m4a" multiple>
+  <div id="mylist"></div>
+  <button id="songsclose">닫기</button>
+</dialog>
+<audio id="player" hidden></audio>
+<dialog id="sheet">
+  <h2>내 지갑</h2>
+  <p>이 주소로 세폴리아 테스트 이더를 받으세요. 진짜 돈은 보내지 마세요.</p>
+  <code id="mine"></code>
+  <button id="copy" class="main">주소 복사</button>
+  <a class="btn" href="https://cloud.google.com/application/web3/faucet/ethereum/sepolia" target="_blank" rel="noopener">무료 테스트 이더 받기</a>
+  <h2>친구</h2><div id="friends"></div>
+  <form id="add"><input id="fname" maxlength="10" placeholder="이름" aria-label="친구 이름"><input id="faddr" placeholder="0x 주소" aria-label="친구 주소" autocapitalize="off" autocomplete="off"><button>추가</button></form>
+  <h2 id="aihead">폰 안의 AI</h2>
+  <p id="aitext">받아 두면 어려운 말도 알아들어요. 약 480MB라서 와이파이에서 받으세요. 쓴 글은 폰 밖으로 나가지 않아요.</p>
+  <button id="ai">AI 받기</button>
+  <h2>최근 송금</h2><div id="history"></div>
+  <button id="off">보드 연결 끊기</button><button id="close" class="main">닫기</button>
+</dialog>
 </body>
 </html>
