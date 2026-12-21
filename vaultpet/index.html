@@ -78,7 +78,7 @@ function onLine(s){
   if(k==='NO'){ done(); say('거절했어요','sad'); }
   if(k==='BUSY'){ done(); say('보드가 다른 요청을 보고 있어요. 잠시 뒤 다시 해 주세요','sad'); }
 }
-function lost(){ clearInterval(poll); rx=null; buf=''; done(); view(false); say('연결이 끊겼어요. 보드가 켜져 있는지 보세요','sad'); }
+function lost(){ if(!rx) return; clearInterval(poll); rx=null; buf=''; done(); view(false); say('연결이 끊겼어요. 보드가 켜져 있는지 보세요','sad'); }
 $('connect').onclick=async()=>{
   if(!navigator.bluetooth) return;
   $('connect').disabled=true;
@@ -87,8 +87,15 @@ $('connect').onclick=async()=>{
     const d=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'VaultPet'}],optionalServices:[NUS]});
     if(device!==d){ device=d; d.addEventListener('gattserverdisconnected',lost); }
     say('연결하는 중…');
-    const s=await (await d.gatt.connect()).getPrimaryService(NUS);
-    const tx=await s.getCharacteristic(TX); rx=await s.getCharacteristic(RX);
+    // 주변이 붐비면 첫 연결이 자주 실패하므로 세 번까지 다시 한다.
+    let tx, r;
+    for(let n=1;;n++){
+      try{
+        const s=await (await d.gatt.connect()).getPrimaryService(NUS);
+        tx=await s.getCharacteristic(TX); r=await s.getCharacteristic(RX); break;
+      }catch(e){ if(n===3) throw e; say(`다시 연결하는 중… (${n+1}번째)`); await new Promise(f=>setTimeout(f,700)); }
+    }
+    rx=r;
     tx.addEventListener('characteristicvaluechanged',e=>{
       buf+=new TextDecoder().decode(e.target.value); let i;
       while((i=buf.indexOf('\n'))>=0){ const l=buf.slice(0,i); buf=buf.slice(i+1); onLine(l); }
