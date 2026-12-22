@@ -1,5 +1,5 @@
 // 앱 파일을 보관해 인터넷 없이도 열리게 한다. 체인 요청은 건드리지 않는다.
-const NAME = 'nuwallet-3';
+const NAME = 'nuwallet-4';
 self.addEventListener('install', e => e.waitUntil((async () => {
   const c = await caches.open(NAME), r = await fetch('./', { cache: 'no-cache' }), html = await r.clone().text(); await c.put('./', r);
   await c.addAll([...html.matchAll(/(?:src|href)="(\.\/[^"]+)"/g)].map(m => m[1])); await self.skipWaiting();
