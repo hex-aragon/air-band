@@ -3,55 +3,43 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#cfd2d0">
-<title>VaultPet</title>
-  <script type="module" crossorigin src="./assets/index-D5C7Q6Zq.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-aZXK7rFH.css">
+<meta name="theme-color" content="#101211">
+<link rel="manifest" href="./manifest.webmanifest">
+<title>누코드 월렛</title>
+  <script type="module" crossorigin src="./assets/index-y2zITYUD.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-Bvr1MBGy.css">
 </head>
 <body>
-<canvas id="stage" aria-hidden="true"></canvas>
-<header>
-  <button id="wallet" class="pill"><b id="balance">VaultPet</b><span id="net" hidden>세폴리아</span></button>
-  <span id="side"><span id="battery" class="small" hidden></span><a id="other" class="small" href="./?wallet">지갑</a></span>
-</header>
+<header><button id="device" class="device"><i></i><span id="devname">보드 연결</span></button><span id="online" class="tag">온라인</span></header>
 <main>
-  <p id="say" role="status" aria-live="polite"></p>
-  <section id="card" hidden>
-    <strong id="amount"></strong><span id="who"></span><code id="to"></code>
-    <div id="confirm" hidden><button id="yes" class="main">보내기</button><button id="no">취소</button></div>
-    <a id="link" target="_blank" rel="noopener" hidden>이더스캔에서 보기</a>
+  <section id="p-wallet">
+    <div class="account"><span>계정</span><button id="copy" class="mono" title="주소 복사">보드를 연결하세요</button></div>
+    <div class="actions"><button id="a-receive">받기</button><button id="a-send" class="main">보내기</button></div>
+    <h2>네트워크 잔액</h2><div id="assets" class="list"></div>
+    <p id="fresh" class="note"></p>
   </section>
-  <button id="connect" class="main big">보드 연결</button>
-  <section id="talk">
-    <div id="chips"></div>
-    <form id="form"><button type="button" id="mic" aria-label="말하기"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5"/><path d="M5 11.5a7 7 0 0 0 14 0M12 18.5V22"/></svg></button>
-    <input id="text" autocomplete="off" enterkeyhint="send" aria-label="할 말 쓰기" placeholder="말하거나 입력"><button id="go">확인</button></form>
+  <section id="p-agent" hidden>
+    <div id="log" aria-live="polite"></div>
+  </section>
+  <section id="p-activity" hidden><h2>서명 보관함</h2><p class="note">서명이 끝난 거래입니다. 인터넷이 연결되면 자동으로 전송합니다.</p><div id="outbox" class="list"></div></section>
+  <section id="p-settings" hidden>
+    <h2>에이전트 규칙</h2>
+    <label class="line"><span>에이전트 제안 받기<small>끄면 새 거래를 만들지 않습니다</small></span><input type="checkbox" id="enabled"></label>
+    <label class="line"><span>바로 보드로 보내기<small>주소록에 있고 검사를 통과한 제안만</small></span><input type="checkbox" id="auto"></label>
+    <label class="line"><span>하루 한도<small>네트워크별, 이 앱에서 검사</small></span><input id="daily" inputmode="decimal"></label>
+    <div class="line"><span>1회 한도<small>보드가 강제하며 바꿀 수 없음</small></span><b>0.01</b></div>
+    <h2>로컬 AI</h2><p id="aitext" class="note">이 기기 안에서만 실행됩니다. 처음 한 번 약 480MB를 내려받으면 이후 오프라인에서도 동작합니다.</p><button id="ai">AI 모델 받기</button>
+    <h2>주소록</h2><div id="friends" class="list"></div>
+    <form id="add"><input id="fname" maxlength="10" placeholder="이름" aria-label="이름"><input id="faddr" placeholder="0x 주소" aria-label="주소" autocapitalize="off" autocomplete="off"><button>추가</button></form>
+    <h2>연결 서버</h2><p class="note">보드가 거래를 완성하므로 번들러가 필요 없습니다. 기본은 공개 노드이며, 내 노드 주소를 넣으면 외부 서비스 없이 동작합니다.</p>
+    <form id="nodes"><select id="nchain" aria-label="네트워크"></select><input id="nrpc" placeholder="RPC 주소" aria-label="RPC 주소"><button>저장</button></form>
+    <h2>보드 버튼</h2>
+    <dl class="keys"><dt>RESET</dt><dd>한 번: 다시 시작. 키는 지워지지 않음</dd><dt>BACK</dt><dd>거절 · 처음 화면</dd><dt>NEXT</dt><dd>다음 화면 · 1.5초: 전원 끄기</dd><dt>OK</dt><dd>다음 확인 · 마지막 장에서 1초: 서명</dd></dl>
+    <button id="off">보드 연결 끊기</button>
   </section>
 </main>
-<dialog id="songs">
-  <h2>노래</h2>
-  <button id="quiet" class="main" hidden>노래 끄기</button>
-  <div id="list"></div>
-  <h2>내 폰에 있는 노래</h2>
-  <p>고른 노래는 이 폰에서만 틀어요. 인터넷에 올라가지 않아요.</p>
-  <label class="btn main" for="files">노래 파일 고르기</label><input id="files" type="file" accept="audio/*,.mp3,.m4a" multiple>
-  <div id="mylist"></div>
-  <button id="songsclose">닫기</button>
-</dialog>
-<audio id="player" hidden></audio>
-<dialog id="sheet">
-  <h2>내 지갑</h2>
-  <p>이 주소로 세폴리아 이더를 받으세요. 진짜 돈은 보내지 마세요.</p>
-  <code id="mine"></code>
-  <button id="copy" class="main">주소 복사</button>
-  <a class="btn" href="https://cloud.google.com/application/web3/faucet/ethereum/sepolia" target="_blank" rel="noopener">무료 테스트 이더 받기</a>
-  <h2>친구</h2><div id="friends"></div>
-  <form id="add"><input id="fname" maxlength="10" placeholder="이름" aria-label="친구 이름"><input id="faddr" placeholder="0x 주소" aria-label="친구 주소" autocapitalize="off" autocomplete="off"><button>추가</button></form>
-  <h2 id="aihead">폰 안의 AI</h2>
-  <p id="aitext">받아 두면 어려운 말도 알아들어요. 약 480MB라서 와이파이에서 받으세요. 쓴 글은 폰 밖으로 나가지 않아요.</p>
-  <button id="ai">AI 받기</button>
-  <h2>최근 송금</h2><div id="history"></div>
-  <button id="off">보드 연결 끊기</button><button id="close" class="main">닫기</button>
-</dialog>
+<form id="ask" hidden><button type="button" id="mic" aria-label="말하기"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5"/><path d="M5 11.5a7 7 0 0 0 14 0M12 18.5V22"/></svg></button><input id="text" autocomplete="off" enterkeyhint="send" aria-label="요청" placeholder="베이스에서 민수에게 0.001 보내줘"><button class="main">요청</button></form>
+<nav><button data-p="wallet">지갑</button><button data-p="agent">에이전트</button><button data-p="activity">활동<b id="count" hidden></b></button><button data-p="settings">설정</button></nav>
+<p id="toast" role="status" hidden></p>
 </body>
 </html>
